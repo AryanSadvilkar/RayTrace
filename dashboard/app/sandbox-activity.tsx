@@ -9,6 +9,7 @@ import { LoadingState } from './loading-state';
 import { useEffect, useState } from 'react';
 import { ArrowRight } from 'lucide-react';
 import { type Activity, type Certainty, type FileFact, type NetworkFact, type PackageFact, loadActivity } from './file-scan';
+import { countBlockedNetworkFacts, formatNetworkDestination, networkChipForFact, networkPolicyPresentation } from './egress-activity';
 
 type Step = { trace: string; call: string } | null;
 
@@ -28,7 +29,7 @@ const CERTAINTY_WORDS: Record<Certainty, [string, string]> = {
 const OUTCOME_WORDS: Record<string, [string, string]> = {
   connected: ['connected', 'The connection was made.'],
   attempted: ['attempted', 'The program did not wait for the result, so the call says only that it tried.'],
-  refused_by_policy: ['refused by the firewall', 'A private address: the sandbox firewall rejects it, whatever the call returned.'],
+  refused_by_policy: ['blocked by policy', 'Blocked by the sandbox egress policy or private-range firewall, whatever the call returned.'],
   failed: ['failed', 'The connection was not made.'],
   listening: ['listening', 'The program accepts connections here. Nothing outside the sandbox network is routed to it.'],
 };
@@ -59,9 +60,25 @@ function Who({ fact, step, onOpenCall }: { fact: { process: string | null; comma
 }
 
 function Outcomes({ fact }: { fact: NetworkFact }) {
-  return <>{Object.entries(fact.outcomes).map(([name, count], index) => <span key={name} title={OUTCOME_WORDS[name]?.[1]}
-    className={name === 'refused_by_policy' || name === 'failed' ? 'exec-fail' : undefined}>{index ? ' · ' : ''}{OUTCOME_WORDS[name]?.[0] ?? name}{times(count)}</span>)}
-    {fact.errno && <span className="rt-muted"> ({fact.errno})</span>}</>;
+  const presentation = networkPolicyPresentation(fact);
+  return <>
+    {Object.entries(fact.outcomes).map(([name, count], index) => <span key={name} title={OUTCOME_WORDS[name]?.[1]}
+      className={name === 'refused_by_policy' || name === 'failed' ? 'exec-fail' : undefined}>{index ? ' · ' : ''}{OUTCOME_WORDS[name]?.[0] ?? name}{times(count)}</span>)}
+    {fact.errno && <span className="rt-muted"> ({fact.errno})</span>}
+    {presentation.badge && (
+      <span
+        className={`rt-flag ${presentation.tone === 'fail' ? 'rt-fail' : 'rt-warn'}`}
+        title={[presentation.reason, presentation.ruleSummary ? `Rule: ${presentation.ruleSummary}` : null].filter(Boolean).join('\n') || undefined}
+      >
+        {presentation.badge}
+      </span>
+    )}
+    {(presentation.ruleSummary || presentation.reason) && presentation.status !== 'allowed' && (
+      <span className="rt-scan-lock" title={presentation.reason ?? undefined}>
+        {presentation.ruleSummary ? `${presentation.ruleSummary}${presentation.reason ? ` — ${presentation.reason}` : ''}` : presentation.reason}
+      </span>
+    )}
+  </>;
 }
 
 function Packages({ fact }: { fact: PackageFact }) {
@@ -95,6 +112,7 @@ export function SandboxActivity({ box, stepFor, onOpenCall }: {
 
   if (error && !data) return <p role="alert" className="rt-problem">{error}</p>;
   if (!data) return <LoadingState label="Loading sandbox activity…" />;
+  const blocked = countBlockedNetworkFacts(data.network);
   const reached = new Set(data.network.map((fact) => fact.host).filter(Boolean));
   // One entry for a name: a lookup is a fact of the step that asked it when the resolver could tell which did.
   const unreached = data.lookups.filter((fact, index, all) => !reached.has(fact.name) && all.findIndex((other) => other.name === fact.name) === index);
@@ -106,19 +124,27 @@ export function SandboxActivity({ box, stepFor, onOpenCall }: {
   return <>
     {gaps && <p className="rt-problem">Some events were lost while these were recorded, so a row marked <em>gaps</em> may not be all that happened.</p>}
 
-    <div className="rt-list-head"><span>NETWORK</span><small>{data.network.length} destination{data.network.length === 1 ? '' : 's'}{data.more.includes('network') ? ', newest shown' : ''}</small></div>
+    <div className="rt-list-head"><span>NETWORK</span><small>{data.network.length} destination{data.network.length === 1 ? '' : 's'}{blocked.enforced ? ` · ${blocked.enforced} blocked` : ''}{blocked.audit ? ` · ${blocked.audit} audit would-block` : ''}{data.more.includes('network') ? ', newest shown' : ''}</small></div>
     {!data.network.length ? <p className="rt-empty">No connection left the sandbox.</p> :
       <div className="rt-table-wrap"><table className="rt-table rt-scan">
         <thead><tr><th>Last</th><th>Destination</th><th>Result</th><th>Program</th><th>Step</th></tr></thead>
-        <tbody>{data.network.map((fact) => <tr key={fact.id}>
-          <td><time>{when(fact.at)}</time></td>
-          <td><code>{fact.host ?? fact.ip}:{fact.port}</code>{fact.host && <span className="rt-muted"
-            title={`The address${(fact.addresses?.length ?? 1) > 1 ? 'es' : ''} the program connected to. The name is the lookup that answered with ${(fact.addresses?.length ?? 1) > 1 ? 'them' : 'it'}.\n${(fact.addresses ?? [fact.ip]).join('\n')}`}>
-            {' '}{fact.ip}{(fact.addresses?.length ?? 1) > 1 ? ` and ${fact.addresses!.length - 1} more` : ''}</span>}
-            {fact.coverage === 'gaps' && <span className="rt-flag" title="Events were lost about then.">gaps</span>}</td>
-          <td><Outcomes fact={fact} /></td>
-          <Who fact={fact} step={stepFor(fact.call_id)} onOpenCall={onOpenCall} />
-        </tr>)}</tbody>
+        <tbody>{data.network.map((fact) => {
+          const presentation = networkPolicyPresentation(fact);
+          const rowClass = presentation.status === 'enforced_block'
+            ? 'rt-fact-refused'
+            : presentation.status === 'audit_would_block'
+              ? 'rt-fact-audit-block'
+              : undefined;
+          return <tr key={fact.id} className={rowClass}>
+            <td><time>{when(fact.at)}</time></td>
+            <td><code>{formatNetworkDestination(fact)}</code>{fact.host && fact.ip && <span className="rt-muted"
+              title={`The address${(fact.addresses?.length ?? 1) > 1 ? 'es' : ''} the program connected to. The name is the lookup that answered with ${(fact.addresses?.length ?? 1) > 1 ? 'them' : 'it'}.\n${(fact.addresses ?? [fact.ip]).join('\n')}`}>
+              {' '}{fact.ip}{(fact.addresses?.length ?? 1) > 1 ? ` and ${fact.addresses!.length - 1} more` : ''}</span>}
+              {fact.coverage === 'gaps' && <span className="rt-flag" title="Events were lost about then.">gaps</span>}</td>
+            <td><Outcomes fact={fact} /></td>
+            <Who fact={fact} step={stepFor(fact.call_id)} onOpenCall={onOpenCall} />
+          </tr>;
+        })}</tbody>
       </table></div>}
     {unreached.length > 0 && <p className="rt-foot">Looked up, with no connection seen: {unreached.slice(0, 40).map((fact, index) =>
       <span key={fact.id} title={`${fact.failed ? `The lookup failed: ${fact.failed}` : fact.addresses.join(', ')}${fact.process ? ` · asked by ${fact.process}` : ''}`}>{index ? ', ' : ''}<code>{fact.name}</code>{fact.failed ? ` (${fact.failed})` : ''}</span>)}
@@ -172,7 +198,7 @@ export function SandboxActivity({ box, stepFor, onOpenCall }: {
   </>;
 }
 
-export type FactChip = { key: string; text: string; title: string; fail?: boolean };
+export type FactChip = { key: string; text: string; title: string; fail?: boolean; warn?: boolean };
 
 /** Each fact as a few words, by the tool call and by the process it belongs
  * to, for marking the commands that did them (Sandbox evidence). */
@@ -185,9 +211,7 @@ export function factChips(activity: Activity | null) {
   };
   if (!activity) return { byCall, byProcess };
   for (const fact of activity.network) {
-    const refused = !!fact.outcomes.refused_by_policy;
-    add(fact, { key: fact.id, fail: refused, text: `${refused ? 'refused ' : fact.effect === 'listen' ? 'listens on ' : '→ '}${fact.host ?? fact.ip}:${fact.port}${times(fact.count)}`,
-      title: Object.entries(fact.outcomes).map(([name, count]) => `${OUTCOME_WORDS[name]?.[0] ?? name}${times(count)}`).join(', ') });
+    add(fact, networkChipForFact(fact, OUTCOME_WORDS, times));
   }
   for (const fact of activity.packages) {
     add(fact, { key: fact.id, text: `${fact.manager}: ${fact.total.toLocaleString()} package${fact.total === 1 ? '' : 's'}`,

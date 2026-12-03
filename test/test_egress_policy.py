@@ -3,13 +3,20 @@
 Run via `npm test` (egress-policy.test.mjs), `python3 -B test/test_egress_policy.py`,
 or `python3 -B -m unittest test/test_egress_policy.py`.
 """
+from contextlib import redirect_stderr, redirect_stdout
+import io
 from pathlib import Path
+import re
+import sqlite3
+import struct
 import sys
 import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'worker' / 'sandbox'))
+import dns_forwarder  # noqa: E402
 import egress_policy  # noqa: E402
+import engine  # noqa: E402
 from egress_policy import (  # noqa: E402
     EgressPolicy,
     PolicyDecision,
@@ -386,6 +393,299 @@ class EvaluationAndAuditTests(unittest.TestCase):
         self.assertEqual(violations[1]['host'], 'example.com')
         self.assertFalse(violations[2]['allowed'])
         self.assertFalse(violations[2]['audit_only'])
+
+
+def _build_dns_query(name: str, qtype: int = 1, txid: int = 0x1234) -> bytes:
+    labels = b''.join(bytes([len(part)]) + part.encode('ascii') for part in name.split('.')) + b'\x00'
+    header = struct.pack('>HHHHHH', txid, 0x0100, 1, 0, 0, 0)
+    return header + labels + struct.pack('>HH', qtype, 1)
+
+
+def _build_dns_a_answer(query: bytes, ip: str) -> bytes:
+    header = query[:2] + struct.pack('>HHHHH', 0x8180, 1, 1, 0, 0)
+    question = query[12:]
+    answer = struct.pack('>HHHIH', 0xC00C, 1, 1, 60, 4) + bytes(int(o) for o in ip.split('.'))
+    return header + question + answer
+
+
+class EnforcementAndAuditIntegrationTests(unittest.TestCase):
+    def test_evaluate_dns_and_allowed_ports_for_resolved_ip(self):
+        policy = parse_egress_policy("""
+        mode: enforce
+        default: deny
+        rules:
+          - action: deny
+            domain: bad.github.com
+          - action: deny
+            domain: api.github.com
+            port: 80
+          - action: allow
+            domain: "*.github.com"
+            port: [80, 443]
+        """)
+        self.assertTrue(policy.evaluate_dns('api.github.com').allowed)
+        self.assertFalse(policy.evaluate_dns('bad.github.com').allowed)
+        self.assertFalse(policy.evaluate_dns('unknown.example.com').allowed)
+        self.assertEqual(policy.allowed_ports_for_resolved_ip('api.github.com', '140.82.121.6'), (True, (443,)))
+        self.assertEqual(policy.allowed_ports_for_resolved_ip('api.github.com', '169.254.169.254'), (False, ()))
+
+    def test_network_iptables_command_generation_enforce_vs_audit(self):
+        sid = 'rtp-' + 'a' * 32
+        policy = parse_egress_policy("""
+        mode: enforce
+        default: deny
+        rules:
+          - action: allow
+            ip: 93.184.216.34
+            port: 443
+          - action: deny
+            cidr: 198.51.100.0/24
+        """)
+        cmds = network.build_egress_iptables_commands(sid, '172.30.60.3', policy)
+        cmd_strs = [' '.join(c) for c, _ in cmds]
+        chain = network.egress_chain_name(sid)
+        dns_chain = network.egress_dns_chain_name(sid)
+        self.assertIn(f'iptables -N {dns_chain}', cmd_strs)
+        self.assertIn(f'iptables -N {chain}', cmd_strs)
+        self.assertIn(f'iptables -A {chain} -d 93.184.216.34/32 -p tcp --dport 443 -j ACCEPT', cmd_strs)
+        self.assertIn(f'iptables -A {chain} -d 198.51.100.0/24 -j REJECT', cmd_strs)
+        self.assertIn(f'iptables -A {chain} -j {dns_chain}', cmd_strs)
+        self.assertIn(f'iptables -A {chain} -j REJECT', cmd_strs)
+        self.assertIn(f'iptables -A DOCKER-USER -i br-raytace -s 172.30.60.3 -j {chain}', cmd_strs)
+
+        audit_policy = parse_egress_policy('mode: audit\ndefault: deny\n')
+        audit_cmds = network.build_egress_iptables_commands(sid, '172.30.60.3', audit_policy)
+        self.assertTrue(all(ignore for _, ignore in audit_cmds))
+
+    def test_network_allow_resolved_ips_uses_port_restrictions(self):
+        sid = 'rtp-' + 'b' * 32
+        policy = parse_egress_policy("""
+        mode: enforce
+        default: deny
+        rules:
+          - action: allow
+            domain: api.openai.com
+            port: 443
+        """)
+        recorded = []
+
+        class _FailCheck:
+            returncode = 1
+
+        def fake_runner(cmd, **kwargs):
+            recorded.append((cmd, kwargs.get('check', False)))
+            return _FailCheck()
+
+        added = network.allow_resolved_ips(
+            sid, policy, 'api.openai.com', ['104.18.7.192', '169.254.169.254'], runner=fake_runner,
+        )
+        dns_chain = network.egress_dns_chain_name(sid)
+        self.assertEqual(
+            added,
+            [
+                ['iptables', '-A', dns_chain, '-d', '104.18.7.192/32', '-p', 'tcp', '--dport', '443', '-j', 'ACCEPT'],
+                ['iptables', '-A', dns_chain, '-d', '104.18.7.192/32', '-p', 'udp', '--dport', '443', '-j', 'ACCEPT'],
+            ],
+        )
+
+    def test_dns_forwarder_enforces_and_records_blocked_network_fact_with_call_id(self):
+        db = sqlite3.connect(':memory:')
+        db.executescript(engine.SCHEMA)
+        dns_forwarder.facts.clear()
+        dns_forwarder.dirty.clear()
+        dns_forwarder.pending.clear()
+        self.addCleanup(dns_forwarder.facts.clear)
+        self.addCleanup(dns_forwarder.dirty.clear)
+        self.addCleanup(dns_forwarder.pending.clear)
+
+        container = 'c' * 64
+        sid = 'rtp-' + 'c' * 32
+        at_ns = 1_800_000_000_000_000_000
+        db.execute(
+            'INSERT INTO resolver_calls VALUES (?,?,?,?,?,?,?)',
+            (container, at_ns - 1_000_000, 42, '42', 'curl', 'curl https://evil.example.com', 'call_blocked_1'),
+        )
+        policy = parse_egress_policy("""
+        mode: enforce
+        default: deny
+        rules:
+          - action: allow
+            domain: api.openai.com
+            port: 443
+        """)
+
+        upstream_called = []
+        allowed_ips = []
+
+        def fake_upstream(pkt):
+            upstream_called.append(pkt)
+            return _build_dns_a_answer(pkt, '104.18.7.192')
+
+        # 1. Disallowed domain is refused locally without calling upstream.
+        blocked_query = _build_dns_query('evil.example.com')
+        resp = dns_forwarder.handle_dns_query(
+            db,
+            '172.30.60.3',
+            blocked_query,
+            fake_upstream,
+            asked_ns=at_ns,
+            policy_override=policy,
+            sandbox_id_override=sid,
+            container_override=(container, False),
+            ip_allow_hook=lambda *a: allowed_ips.append(a),
+        )
+        self.assertIsNotNone(resp)
+        self.assertEqual(upstream_called, [])
+        parsed = dns_forwarder.lookup(blocked_query, resp)
+        self.assertEqual(parsed, ('evil.example.com', 1, 5, []))
+
+        # 2. Allowed domain forwards upstream and calls ip_allow_hook.
+        ok_query = _build_dns_query('api.openai.com')
+        ok_resp = dns_forwarder.handle_dns_query(
+            db,
+            '172.30.60.3',
+            ok_query,
+            fake_upstream,
+            asked_ns=at_ns + 10_000_000,
+            policy_override=policy,
+            sandbox_id_override=sid,
+            container_override=(container, False),
+            ip_allow_hook=lambda *a: allowed_ips.append(a),
+        )
+        self.assertEqual(len(upstream_called), 1)
+        self.assertEqual(dns_forwarder.lookup(ok_query, ok_resp)[3], ['104.18.7.192'])
+        self.assertEqual(len(allowed_ips), 1)
+        self.assertEqual(allowed_ips[0][2:], ('api.openai.com', ['104.18.7.192']))
+
+        # Settle pending lookups and verify both dns and blocked network facts carry call_id.
+        for item in dns_forwarder.pending:
+            dns_forwarder.settle(item, dns_forwarder.asker(db, container, item['at_ns']))
+        net_facts = [f for f in dns_forwarder.facts.values() if f['kind'] == 'network']
+        self.assertEqual(len(net_facts), 1)
+        nf = net_facts[0]
+        self.assertEqual(nf['host'], 'evil.example.com')
+        self.assertEqual(nf['outcomes'], {'refused_by_policy': 1})
+        self.assertEqual(nf['call_id'], 'call_blocked_1')
+        self.assertEqual(nf['pid'], 42)
+        self.assertTrue(nf['policy']['would_block'])
+        self.assertFalse(nf['policy']['audit_only'])
+        self.assertEqual(nf['policy']['mode'], 'enforce')
+
+    def test_dns_forwarder_audit_mode_forwards_and_flags_would_block(self):
+        db = sqlite3.connect(':memory:')
+        db.executescript(engine.SCHEMA)
+        dns_forwarder.facts.clear()
+        dns_forwarder.dirty.clear()
+        dns_forwarder.pending.clear()
+        self.addCleanup(dns_forwarder.facts.clear)
+        self.addCleanup(dns_forwarder.dirty.clear)
+        self.addCleanup(dns_forwarder.pending.clear)
+
+        policy = parse_egress_policy('mode: audit\ndefault: deny\n')
+        query = _build_dns_query('unlisted.example.org')
+        resp = dns_forwarder.handle_dns_query(
+            db,
+            '172.30.60.4',
+            query,
+            lambda pkt: _build_dns_a_answer(pkt, '93.184.216.34'),
+            asked_ns=1_800_000_000_000_000_000,
+            policy_override=policy,
+            sandbox_id_override='rtp-' + 'd' * 32,
+            container_override=('d' * 64, False),
+        )
+        self.assertEqual(dns_forwarder.lookup(query, resp)[3], ['93.184.216.34'])
+        dns_forwarder.settle(dns_forwarder.pending[0], [])
+        [df] = [f for f in dns_forwarder.facts.values() if f['kind'] == 'dns']
+        self.assertTrue(df['policy']['would_block'])
+        self.assertTrue(df['policy']['audit_only'])
+        self.assertEqual(df['policy']['mode'], 'audit')
+
+    def test_engine_connected_records_enforced_and_audit_policy_facts_with_call_id(self):
+        eng = engine.Engine(':memory:', arch='aarch64', watch=False)
+        eng.db = sqlite3.connect(':memory:')
+        eng.db.executescript(engine.SCHEMA)
+        box = engine.Sandbox('e' * 64)
+        box.ip = '172.30.60.5'
+        box.processes[77] = {
+            'start_ns': '77',
+            'ppid': 1,
+            'name': 'curl',
+            'argv': ['curl', 'https://blocked.example.com'],
+            'call_id': 'call_net_77',
+        }
+        eng.db.execute(
+            'INSERT INTO dns_cache VALUES (?,?,?,?)',
+            (box.ip, '93.184.216.34', 'blocked.example.com', 1_800_000_000_000_000_000),
+        )
+
+        # Enforce mode blocks non-matching connection even if socket returned EINPROGRESS.
+        box.egress_policy = parse_egress_policy('mode: enforce\ndefault: deny\n')
+        eng.connected(box, {
+            'kind': 'connect', 'family': 'inet', 'ip': '93.184.216.34', 'port': 443,
+            'errno': engine.EINPROGRESS, 'pid': 77, 'ppid': 1, 'process_start_ns': '77',
+            'timestamp_ns': '1800000000000000000',
+        })
+        [enforced_fact] = [f for f in eng.facts.values() if f['kind'] == 'network']
+        self.assertEqual(enforced_fact['outcomes'], {'refused_by_policy': 1})
+        self.assertEqual(enforced_fact['call_id'], 'call_net_77')
+        self.assertTrue(enforced_fact['policy']['would_block'])
+        self.assertFalse(enforced_fact['policy']['audit_only'])
+
+        # Audit mode keeps real outcome while marking would_block + audit_only.
+        eng.facts.clear()
+        box.egress_policy = parse_egress_policy('mode: audit\ndefault: deny\n')
+        eng.connected(box, {
+            'kind': 'connect', 'family': 'inet', 'ip': '93.184.216.34', 'port': 443,
+            'errno': 0, 'pid': 77, 'ppid': 1, 'process_start_ns': '77',
+            'timestamp_ns': '1800000000001000000',
+        })
+        [audit_fact] = [f for f in eng.facts.values() if f['kind'] == 'network']
+        self.assertEqual(audit_fact['outcomes'], {'connected': 1})
+        self.assertTrue(audit_fact['policy']['would_block'])
+        self.assertTrue(audit_fact['policy']['audit_only'])
+        self.assertEqual(audit_fact['call_id'], 'call_net_77')
+
+        # Private/reserved range remains refused_by_policy even in audit + default: allow.
+        eng.facts.clear()
+        box.egress_policy = parse_egress_policy('mode: audit\ndefault: allow\n')
+        eng.connected(box, {
+            'kind': 'connect', 'family': 'inet', 'ip': '169.254.169.254', 'port': 80,
+            'errno': 0, 'pid': 77, 'ppid': 1, 'process_start_ns': '77',
+            'timestamp_ns': '1800000000002000000',
+        })
+        [meta_fact] = [f for f in eng.facts.values() if f['kind'] == 'network']
+        self.assertEqual(meta_fact['outcomes'], {'refused_by_policy': 1})
+        self.assertFalse(meta_fact['policy']['audit_only'])
+
+    def test_egress_policy_cli_validate_and_docs_sample_policy(self):
+        docs_path = Path(__file__).resolve().parent.parent / 'docs' / 'egress-firewall.md'
+        docs_text = docs_path.read_text(encoding='utf-8')
+        match = re.search(r'## Sample `\.raytrace/egress\.yaml`.*?```yaml\n(.*?)```', docs_text, re.DOTALL)
+        self.assertIsNotNone(match, 'Sample policy YAML block missing from docs/egress-firewall.md')
+        sample_yaml = match.group(1)
+        policy = parse_egress_policy(sample_yaml)
+        self.assertEqual(policy.mode, 'enforce')
+        self.assertEqual(policy.default, 'deny')
+        self.assertTrue(policy.evaluate(host='registry.npmjs.org', port=443).allowed)
+        self.assertTrue(policy.evaluate(host='pypi.org', port=443).allowed)
+        self.assertTrue(policy.evaluate(host='api.github.com', port=443).allowed)
+        self.assertTrue(policy.evaluate(host='api.anthropic.com', port=443).allowed)
+        self.assertTrue(policy.evaluate(host='api.openai.com', port=443).allowed)
+        self.assertFalse(policy.evaluate(host='exfil.attacker.example', port=443).allowed)
+
+        with tempfile.TemporaryDirectory() as folder:
+            good = Path(folder) / 'egress.yaml'
+            good.write_text(sample_yaml, encoding='utf-8')
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                self.assertEqual(egress_policy._cli(['--validate', str(good)]), 0)
+
+            bad = Path(folder) / 'bad.yaml'
+            bad.write_text('mode: broken\n', encoding='utf-8')
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                self.assertEqual(egress_policy._cli(['--validate', str(bad)]), 1)
+            self.assertIn('Invalid mode', err.getvalue())
 
 
 if __name__ == '__main__':

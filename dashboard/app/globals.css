@@ -587,9 +587,11 @@ select.rt-level{appearance:none;font-family:inherit;padding:2px 8px;cursor:point
 .rt-scan tr.rt-alert-blocked td:nth-child(4){color:light-dark(#871111,#ffb4b4);font-weight:600}
 /* What the kernel layer saw (sandbox-activity.tsx): who saw an alert, facts, and the chips on the commands that did them. */
 .rt-scan tr.rt-fact-refused td:nth-child(3){color:light-dark(#871111,#ffb4b4);font-weight:600}
+.rt-scan tr.rt-fact-audit-block td:nth-child(3){color:light-dark(#8a5300,#fbbf24);font-weight:600}
 .rt-flag.rt-source-kernel,.rt-flag.rt-source-hook{margin:0 4px 0 0}
 .rt-flag.rt-source-kernel{color:light-dark(#1d6b4b,#66d6a8);background:light-dark(#edf1e8,#15261f)}
 .rt-flag.rt-fail{color:light-dark(#871111,#ffb4b4);background:light-dark(#ecf0e7,#241419)}
+.rt-flag.rt-warn{color:light-dark(#8a5300,#fbbf24);background:light-dark(#fdf6e7,#2a2112)}
 .rt-package{display:inline-block;margin:0 8px 2px 0}
 .rt-bulk{padding-left:16px;line-height:1.7}
 /* An icon beside words stays on their line. */

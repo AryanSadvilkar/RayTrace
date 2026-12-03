@@ -4,6 +4,7 @@
 // the agent do (worker/gvisor/engine.py): files, connections, packages.
 import { useEffect, useState } from 'react';
 import { api } from './api';
+import { type EgressPolicyOutcome } from './egress-activity';
 
 export type FileScore = {
   path: string;
@@ -122,6 +123,8 @@ export type NetworkFact = Fact & {
   /** How many times each way: connected, attempted, refused_by_policy, failed, listening. */
   outcomes: Record<string, number>;
   errno?: string;
+  policy?: EgressPolicyOutcome | null;
+  basis?: { syscall?: string | null; note?: string; candidates?: { pid: number; process: string | null }[] };
 };
 export type LookupFact = Fact & { name: string; addresses: string[]; failed?: string };
 export type PackageFact = Fact & {

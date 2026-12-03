@@ -222,7 +222,7 @@ export function sandboxName(flags, root) {
   return name;
 }
 
-export async function create(name, { root, files, skipped, total, archive }) {
+export async function create(name, { root, files, skipped, total, archive, egressPolicy = null }) {
   ensureVm();
   const id = `rtp-${randomBytes(16).toString('hex')}`;
   const token = randomBytes(32).toString('base64url');
@@ -231,11 +231,18 @@ export async function create(name, { root, files, skipped, total, archive }) {
   projects(['create', id, '--archive', '-'], { input: archive });
   // Recorded before anything else can fail, so destroy can always find it.
   save({ ...registry(), [id]: { name, root, token, created: new Date().toISOString() } });
+  if (egressPolicy?.rawYaml !== undefined) {
+    projects(['set-egress-policy', id], { input: egressPolicy.rawYaml });
+  }
   projects(['start', id]);
   projects(['enable-claude', id], { input: readFileSync(HOOK) });
   projects(['set-token', id], { input: token });
   await ensureBridge();
   say(`\nLocal sandbox ${name} (${id}) is running.`);
+  if (egressPolicy?.policy) {
+    const p = egressPolicy.policy;
+    say(`Egress policy: ${p.mode} mode (default: ${p.default}, ${p.rules.length} rule${p.rules.length === 1 ? '' : 's'})`);
+  }
   say('Claude Code sessions in it go to your local dashboard; commands, files and connections are recorded in the VM.');
   say(`Open it:  raytrace connect ${name}`);
 }
@@ -258,6 +265,7 @@ export async function branch(parentRef, {
   inheritEnv = true,
   inheritAuth = false,
   parentTurnId = null,
+  egressPolicy = null,
 } = {}) {
   const parentId = pickId(parentRef);
   const boxes = registry();
@@ -293,6 +301,9 @@ export async function branch(parentRef, {
       has_env: Boolean(info.has_env),
     },
   });
+  if (egressPolicy?.rawYaml !== undefined) {
+    projects(['set-egress-policy', childId], { input: egressPolicy.rawYaml });
+  }
   projects(['start', childId]);
   projects(['enable-claude', childId], { input: readFileSync(HOOK) });
   projects(['set-token', childId], { input: token });

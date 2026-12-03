@@ -40,17 +40,19 @@ Models and spend:
 
 Sandboxes (cloud or --local):
   raytrace sandbox create [--local] [--name <name>] [--size small|medium|large]
-      [--env-profile <name>] [--connect [--repo owner/name]] [--yes]
+      [--env-profile <name>] [--egress <file>] [--connect [--repo owner/name]] [--yes]
       [--model <id> [--model-policy pinned|catalog] [--max-model-spend 25|none]]
                                             create a sandbox from the current Git repository
-                                            (--model: its agents run on RayTrace's models, billed
-                                            to your credit, instead of your own sign-in)
+                                            (--egress: network policy YAML, defaults to
+                                            .raytrace/egress.yaml when present; --model: its
+                                            agents run on RayTrace's models, billed to your
+                                            credit, instead of your own sign-in)
   raytrace sandbox create --from-master <master> [--empty] [--name <name>]
-      [--size small|medium|large] [--env-profile <name>] [--connect [--repo owner/name]]
+      [--size small|medium|large] [--env-profile <name>] [--egress <file>] [--connect [--repo owner/name]]
                                             create a cloud sandbox from a published org master
   raytrace sandbox create --from <parent-id> [--local] [--name <name>]
       [--size small|medium|large] [--empty] [--inherit <scopes>]
-      [--inherit-git none|read|write] [--env-profile <name>] [--parent-turn <trace-id>]
+      [--inherit-git none|read|write] [--env-profile <name>] [--egress <file>] [--parent-turn <trace-id>]
       [--model <id>|none] [--model-policy pinned|catalog] [--max-model-spend 25|none]
                                             create a child sandbox from a parent (--inherit is an
                                             exact comma-separated set: workspace, env, secrets,
@@ -256,6 +258,7 @@ if (command === 'sandbox') {
       add: { type: 'string', multiple: true },
       remove: { type: 'string', multiple: true },
       'env-profile': { type: 'string' },
+      egress: { type: 'string' },
       detach: { type: 'boolean' },
       'from-master': { type: 'string' },
       from: { type: 'string' },

@@ -47,18 +47,20 @@ Create, derive, inspect, and manage isolated gVisor sandboxes locally (`--local`
 ```sh
 # From the current Git repository (cloud or local)
 raytrace sandbox create [--local] [--name <name>] [--size small|medium|large] \
-  [--env-profile <name>] [--connect [--repo owner/name]] [--yes]
+  [--env-profile <name>] [--egress <file>] [--connect [--repo owner/name]] [--yes]
 
 # From a published org Master Sandbox (cloud; works with a repo or --empty)
 raytrace sandbox create --from-master <master> [--empty] [--name <name>] \
-  [--size small|medium|large] [--env-profile <name>] [--connect [--repo owner/name]]
+  [--size small|medium|large] [--env-profile <name>] [--egress <file>] [--connect [--repo owner/name]]
 
 # Child sandbox from an existing parent sandbox (cloud or local)
 raytrace sandbox create --from <parent-id> [--local] [--name <name>] \
   [--size small|medium|large] [--empty] \
   [--inherit <scopes>] [--inherit-git none|read|write] \
-  [--env-profile <name>] [--parent-turn <trace-id>]
+  [--env-profile <name>] [--egress <file>] [--parent-turn <trace-id>]
 ```
+
+> **Egress firewall (`--egress`):** By default, `raytrace sandbox create` automatically loads and validates `.raytrace/egress.yaml` from the repository root if present; `--egress <file>` overrides it. See [docs/egress-firewall.md](egress-firewall.md).
 
 #### `--inherit` scopes (when using `--from <parent-id>`)
 

@@ -8,9 +8,11 @@ Python stdlib only by default (with optional PyYAML support when installed).
 """
 from dataclasses import dataclass
 import ipaddress
+import json
 import os
 from pathlib import Path
 import re
+import sys
 from typing import Any
 
 try:
@@ -172,6 +174,103 @@ class EgressPolicy:
             reason=reason,
         )
 
+    def evaluate_dns(self, host: str | None) -> PolicyDecision:
+        """Evaluate whether a DNS lookup for `host` is permitted.
+
+        Domain allow rules match regardless of `port` (DNS precedes the TCP/UDP
+        connection). Port-specific deny rules are deferred to connection time
+        so other allowed ports on the same domain remain resolvable.
+        """
+        resolved_host = _resolve_eval_host(host, None, None)
+        if resolved_host:
+            for idx, rule in enumerate(self.rules, start=1):
+                if rule.domain is None:
+                    continue
+                if not _domain_matches(rule.domain, resolved_host):
+                    continue
+                if rule.action == 'deny' and rule.ports is not None:
+                    continue
+                matched = rule.to_dict()
+                if rule.action == 'allow':
+                    return PolicyDecision(
+                        allowed=True,
+                        action='allow',
+                        would_block=False,
+                        audit_only=False,
+                        matched_rule=matched,
+                        reason=f'Allowed by rule #{idx}',
+                    )
+                audit_only = self.mode == 'audit'
+                return PolicyDecision(
+                    allowed=audit_only,
+                    action='deny',
+                    would_block=True,
+                    audit_only=audit_only,
+                    matched_rule=matched,
+                    reason=f'Denied by rule #{idx}' + (' (audit mode)' if audit_only else ''),
+                )
+
+        would_block = self.default == 'deny'
+        audit_only = self.mode == 'audit' and would_block
+        allowed = (self.default == 'allow') or audit_only
+        reason = f'Default policy ({self.default})' + (' (audit mode)' if audit_only else '')
+        return PolicyDecision(
+            allowed=allowed,
+            action=self.default,
+            would_block=would_block,
+            audit_only=audit_only,
+            matched_rule=None,
+            reason=reason,
+        )
+
+    def allowed_ports_for_resolved_ip(self, host: str, ip: str) -> tuple[bool, tuple[int, ...] | None]:
+        """Return `(allowed, ports)` for an IP resolved from an allowed DNS lookup.
+
+        `ports is None` means all ports are permitted for this IP; a tuple of
+        ints restricts iptables dynamic allow entries to those ports.
+        """
+        addr = _parse_eval_ip(ip)
+        resolved_host = _resolve_eval_host(host, None, None)
+        if addr is None or _find_rejected_block(addr) is not None or not resolved_host:
+            return False, ()
+
+        allowed_ports: set[int] = set()
+        denied_ports: set[int] = set()
+        for rule in self.rules:
+            if rule.domain is not None and not _domain_matches(rule.domain, resolved_host):
+                continue
+            if rule.network is not None and not _ip_in_network(addr, rule.network):
+                continue
+            if rule.ports is None:
+                if rule.action == 'deny':
+                    return (True, tuple(sorted(allowed_ports))) if allowed_ports else (False, ())
+                return (True, None) if not denied_ports else (True, tuple(sorted(allowed_ports)))
+            if rule.action == 'deny':
+                denied_ports.update(rule.ports)
+            else:
+                for port in rule.ports:
+                    if port not in denied_ports:
+                        allowed_ports.add(port)
+
+        if self.default == 'allow' and not denied_ports:
+            return True, None
+        if allowed_ports:
+            return True, tuple(sorted(allowed_ports))
+        return False, ()
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize the normalized policy as a JSON-friendly dictionary."""
+        return {
+            'mode': self.mode,
+            'default': self.default,
+            'rules': [rule.to_dict() for rule in self.rules],
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> 'EgressPolicy':
+        """Validate and build an `EgressPolicy` from a decoded mapping."""
+        return parse_egress_policy_dict(data)
+
 
 def audit_connections(
     connections: list[dict[str, Any]],
@@ -201,12 +300,8 @@ def audit_connections(
     return violations
 
 
-def parse_egress_policy(raw_yaml: str) -> EgressPolicy:
-    """Parse and validate a `.raytrace/egress.yaml` string into an EgressPolicy."""
-    if not isinstance(raw_yaml, str):
-        raise ValueError('Policy YAML must be a string')
-
-    data = _load_yaml(raw_yaml)
+def parse_egress_policy_dict(data: Any) -> EgressPolicy:
+    """Validate a pre-parsed policy mapping into an EgressPolicy."""
     if data is None:
         data = {}
     if not isinstance(data, dict):
@@ -232,6 +327,13 @@ def parse_egress_policy(raw_yaml: str) -> EgressPolicy:
 
     rules = [_validate_rule(raw_rule, idx) for idx, raw_rule in enumerate(raw_rules, start=1)]
     return EgressPolicy(mode=mode, default=default, rules=rules)
+
+
+def parse_egress_policy(raw_yaml: str) -> EgressPolicy:
+    """Parse and validate a `.raytrace/egress.yaml` string into an EgressPolicy."""
+    if not isinstance(raw_yaml, str):
+        raise ValueError('Policy YAML must be a string')
+    return parse_egress_policy_dict(_load_yaml(raw_yaml))
 
 
 def load_egress_policy(path: str | os.PathLike[str]) -> EgressPolicy:
@@ -867,3 +969,23 @@ def _parse_flow_map(s: str, line_no: int) -> dict[str, Any]:
         val_text = part[colon_pos + 1:].strip()
         result[key] = _parse_inline(val_text, line_no) if val_text else None
     return result
+
+
+def _cli(argv: list[str] | None = None) -> int:
+    args = sys.argv[1:] if argv is None else argv
+    if len(args) == 2 and args[0] == '--validate':
+        target = args[1]
+        try:
+            raw = sys.stdin.read() if target == '-' else Path(target).read_text(encoding='utf-8')
+            policy = parse_egress_policy(raw)
+        except (OSError, ValueError) as err:
+            print(f'Invalid egress policy: {err}', file=sys.stderr)
+            return 1
+        print(json.dumps(policy.to_dict()))
+        return 0
+    print('Usage: egress_policy.py --validate <file|->', file=sys.stderr)
+    return 2
+
+
+if __name__ == '__main__':
+    raise SystemExit(_cli())

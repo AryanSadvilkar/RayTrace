@@ -11,10 +11,11 @@
 import { describeModel, modelFields, modelHeaders } from './models.mjs';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { lstatSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, statSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
-import { basename, join } from 'node:path';
+import { basename, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { account } from './auth.mjs';
 import { api, call, ApiError, unreachable } from './api.mjs';
 import { betaEnds, betaStatus, formatCreditDeadline } from './beta.mjs';
@@ -196,6 +197,79 @@ export async function creditPlan() {
 }
 
 const SANDBOX_SIZES = ['small', 'medium', 'large'];
+const EGRESS_POLICY_SCRIPT = fileURLToPath(new URL('../worker/sandbox/egress_policy.py', import.meta.url));
+
+function validateEgressYamlFallback(rawYaml, source) {
+  const lines = rawYaml.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (/^\t/.test(line)) {
+      throw new UsageError(`Invalid egress policy (${source}): Malformed YAML at line ${i + 1}: tabs are not allowed in indentation`);
+    }
+  }
+  const modeMatch = rawYaml.match(/^\s*mode\s*:\s*([^\s#]+)/m);
+  if (modeMatch && !['enforce', 'audit'].includes(modeMatch[1].replace(/^['"]|['"]$/g, ''))) {
+    throw new UsageError(`Invalid egress policy (${source}): Invalid mode ${modeMatch[1]}: expected 'enforce' or 'audit'`);
+  }
+  const defaultMatch = rawYaml.match(/^\s*default\s*:\s*([^\s#]+)/m);
+  if (defaultMatch && !['allow', 'deny'].includes(defaultMatch[1].replace(/^['"]|['"]$/g, ''))) {
+    throw new UsageError(`Invalid egress policy (${source}): Invalid default ${defaultMatch[1]}: expected 'allow' or 'deny'`);
+  }
+  return null;
+}
+
+/**
+ * Discovers and validates an egress firewall policy from `--egress <file>` or
+ * `<repoRoot>/.raytrace/egress.yaml`. Returns `{ source, rawYaml, policy }` or `null`.
+ */
+export function resolveEgressPolicy({ egressFile = null, root = null } = {}) {
+  let target = null;
+  if (egressFile !== null && egressFile !== undefined) {
+    const trimmed = String(egressFile).trim();
+    if (!trimmed) throw new UsageError('--egress requires a path to a YAML policy file.');
+    target = resolve(trimmed);
+    let st;
+    try { st = statSync(target); } catch { st = null; }
+    if (!st || !st.isFile()) {
+      throw new UsageError(`Egress policy file not found: ${egressFile}`);
+    }
+  } else if (root) {
+    const candidate = join(root, '.raytrace', 'egress.yaml');
+    if (!existsSync(candidate)) return null;
+    let st;
+    try { st = statSync(candidate); } catch { st = null; }
+    if (!st || !st.isFile()) {
+      throw new UsageError(`Egress policy path is not a file: ${candidate}`);
+    }
+    target = candidate;
+  } else {
+    return null;
+  }
+
+  const rawYaml = readFileSync(target, 'utf8');
+  let validated = null;
+  let ranPython = false;
+  for (const py of ['python3', 'python']) {
+    const res = spawnSync(py, ['-B', EGRESS_POLICY_SCRIPT, '--validate', '-'], {
+      input: rawYaml,
+      encoding: 'utf8',
+      timeout: 10_000,
+    });
+    if (res.error && res.error.code === 'ENOENT') continue;
+    if (res.error) throw res.error;
+    ranPython = true;
+    if (res.status !== 0) {
+      const detail = (res.stderr || res.stdout || 'Invalid egress policy').trim().replace(/^Invalid egress policy:\s*/i, '');
+      throw new UsageError(`Invalid egress policy (${target}): ${detail}`);
+    }
+    validated = JSON.parse(res.stdout.trim());
+    break;
+  }
+  if (!ranPython) {
+    validated = validateEgressYamlFallback(rawYaml, target);
+  }
+  return { source: target, rawYaml, policy: validated };
+}
 
 export function validateSize(raw) {
   if (raw == null || raw === '') return null;
@@ -248,7 +322,7 @@ export function buildMultipartUpload(metadata, archive) {
 
 /** Create a cloud sandbox from a packed project (or empty JSON body when `archive` is null
  * and `master` is provided). A credit refusal comes back as an ApiError. */
-export function upload(archive, name, useCredit, size = null, envProfile = null, master = null, model = {}) {
+export function upload(archive, name, useCredit, size = null, envProfile = null, master = null, model = {}, egressPolicy = null) {
   const cleanName = name.replace(/[^A-Za-z0-9._ -]/g, '-').slice(0, 100);
   if (!archive) {
     const metadata = {
@@ -257,17 +331,19 @@ export function upload(archive, name, useCredit, size = null, envProfile = null,
       ...(master ? { master } : {}),
       ...(envProfile ? { env_profile: envProfile } : {}),
       ...(useCredit ? { beta_credit: true } : {}),
+      ...(egressPolicy ? { egress_policy: egressPolicy.rawYaml } : {}),
       ...model,
     };
     return call('POST', '/v1/sandboxes', { body: JSON.stringify(metadata), headers: JSON_HEADERS });
   }
-  if (envProfile || master) {
+  if (envProfile || master || egressPolicy) {
     const metadata = {
       name: cleanName,
       ...(size ? { size } : {}),
       ...(master ? { master } : {}),
       ...(envProfile ? { env_profile: envProfile } : {}),
       ...(useCredit ? { beta_credit: true } : {}),
+      ...(egressPolicy ? { egress_policy: egressPolicy.rawYaml } : {}),
       ...model,
     };
     const { contentType, body } = buildMultipartUpload(metadata, archive);
@@ -426,6 +502,7 @@ async function createFromParent(parentRef, flags = {}) {
   const isLocalBranch = Boolean(flags.local || local.isLocal(parentRef));
   const scopes = parseInheritScopes({ inherit: flags.inherit, empty: Boolean(flags.empty), local: isLocalBranch });
   const model = modelFields(flags, { branch: true });
+  const egressPolicy = flags.egress ? resolveEgressPolicy({ egressFile: flags.egress }) : null;
   if (isLocalBranch && Object.keys(model).length) {
     throw new UsageError('RayTrace models run in cloud sandboxes only: omit --model, --model-policy and --max-model-spend with --local.');
   }
@@ -446,6 +523,7 @@ async function createFromParent(parentRef, flags = {}) {
       inheritEnv: scopes.env,
       inheritAuth: scopes.auth,
       parentTurnId: flags['parent-turn'] || null,
+      egressPolicy,
     });
   }
   const targetId = checkId(parentRef);
@@ -464,6 +542,7 @@ async function createFromParent(parentRef, flags = {}) {
     inherit_git: gitMode,
     ...(flags['env-profile'] ? { env_profile: flags['env-profile'] } : {}),
     ...(flags['parent-turn'] ? { parent_turn_id: flags['parent-turn'] } : {}),
+    ...(egressPolicy ? { egress_policy: egressPolicy.rawYaml } : {}),
     ...model,
   };
   say(`Creating child sandbox from ${targetId}...`);
@@ -541,6 +620,7 @@ export async function create(flags) {
   }
   const root = flags.empty ? null : repoRoot();
   if (!root && !masterRef) throw new Error('Run this from inside a Git repository (or pass --from-master <name> to start with an empty workspace).');
+  const egressPolicy = resolveEgressPolicy({ egressFile: flags.egress ?? null, root });
   const name = flags.name || (root ? basename(root) : `${masterRef}-sandbox`);
   // Which GitHub repository to connect to, worked out before anything is uploaded.
   let connecting = null;
@@ -558,7 +638,7 @@ export async function create(flags) {
   if (flags.local) await local.preflight(flags, { confirm, interactive });
   const project = root ? listProject(root) : null;
   // The same files, packed the same way, as a cloud sandbox gets: only the copy stays here.
-  if (flags.local) return local.create(localName, { root, ...project, archive: await pack(root, project.files) });
+  if (flags.local) return local.create(localName, { root, ...project, archive: await pack(root, project.files), egressPolicy });
 
   // A local sandbox never uses the beta grant.
   const { plan, beta } = await creditPlan();
@@ -580,7 +660,7 @@ export async function create(flags) {
   const envProfileName = flags['env-profile'] || null;
   let box;
   try {
-    box = await upload(archive, name, useCredit, requestedSize, envProfileName, masterRef, model);
+    box = await upload(archive, name, useCredit, requestedSize, envProfileName, masterRef, model, egressPolicy);
   } catch (error) {
     if (!useCredit || !isCreditRefusal(error)) throw formatActionError(error);
     say(error.status === 410 ? 'Your free beta sandbox expired before it was created.'
@@ -589,7 +669,7 @@ export async function create(flags) {
       throw new Error('Not created as your free beta sandbox; no sandbox was created.');
     }
     try {
-      box = await upload(archive, name, false, requestedSize, envProfileName, masterRef, model);
+      box = await upload(archive, name, false, requestedSize, envProfileName, masterRef, model, egressPolicy);
     } catch (retryError) {
       throw formatActionError(retryError);
     }
@@ -601,6 +681,10 @@ export async function create(flags) {
   }
   if (box.env_profile_name) {
     say(`Env profile attached: ${box.env_profile_name} (injected at command/shell exec time; values scrubbed from traces).`);
+  }
+  if (egressPolicy?.policy) {
+    const p = egressPolicy.policy;
+    say(`Egress policy: ${p.mode} mode (default: ${p.default}, ${p.rules.length} rule${p.rules.length === 1 ? '' : 's'}) from ${egressPolicy.source}`);
   }
   if (box.credit_applied) {
     say(`Your free beta sandbox${betaEnds(box) ? `, until ${formatCreditDeadline(betaEnds(box))}` : ''}. It shows as Beta in the dashboard.`);

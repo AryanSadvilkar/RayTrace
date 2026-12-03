@@ -122,6 +122,10 @@ Unless noted, a function raises `ValueError` on bad input and
 - `guardrails(sid, state, restricted=None, watched=None, blocked=None)` and
   `set_guardrails(sid, state, request)`: restricted, watched and blocked lists.
   Returns `{hook, read_only, restricted, watched, missing}`.
+- `set_egress_policy(sid, raw_yaml)` and `get_egress_policy(sid)`: validates and
+  stores `.raytrace/egress.yaml` host-side under `/var/lib/raytace/egress/`
+  (root-only, never inside `/workspace`), applying per-sandbox firewall rules
+  when running.
 - `snapshot_read(project)` and `read_snapshot(project, running)`.
 - `evidence(container, forget=False)` and
   `activity(container, since_ms=0, until_ms=0)`.

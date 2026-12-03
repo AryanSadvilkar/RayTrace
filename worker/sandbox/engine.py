@@ -57,6 +57,7 @@ import struct
 import threading
 import time
 
+import egress_policy
 import file_scan
 import network
 
@@ -495,6 +496,8 @@ class Sandbox:
         self.registry_at = float('-inf')   # when a package registry was last connected to
         self.gap_at = float('-inf')        # when events were last lost
         self.names = {}          # ip -> (host name, when read)
+        self.egress_policy = None
+        self.egress_at = None
 
 
 class Engine(threading.Thread):
@@ -675,6 +678,15 @@ class Engine(threading.Thread):
                         if len(box.known) > 200_000:
                             break
                     box.packages = installed(workspace, box.home)
+        if box.sid:
+            policy_path = network.EGRESS_POLICIES / (box.sid + '.json')
+            try:
+                p_at = policy_path.stat().st_mtime_ns
+            except OSError:
+                p_at = 0
+            if p_at != box.egress_at:
+                box.egress_at = p_at
+                box.egress_policy = network.load_sandbox_policy(box.sid) if p_at else None
         if not box.workspace:
             return
         lists = GUARDRAILS / (box.sid + '.json')
@@ -1310,19 +1322,59 @@ class Engine(threading.Thread):
         if f'{ip}:{port}' in self.bridge[0]:
             return   # RayTrace's own: the model and transcript bridge, or a front before it (network.py)
         who = self.who(box, event)
+        name = None if listening else self.host_name(box, ip)
+        policy = box.egress_policy
+        if policy is None and box.sid and box.egress_at is None:
+            policy_path = network.EGRESS_POLICIES / (box.sid + '.json')
+            try:
+                box.egress_at = policy_path.stat().st_mtime_ns
+            except OSError:
+                box.egress_at = 0
+            if box.egress_at:
+                policy = box.egress_policy = network.load_sandbox_policy(box.sid)
+        decision = policy.evaluate(host=name, ip=ip, port=port) if (not listening and policy is not None) else None
+        policy_info = None
         if listening:
             outcome = 'failed' if errno else 'listening'
-        elif there.version == 4 and any(there in block for block in REJECTED):
+        elif (there.version == 4 and any(there in block for block in REJECTED)) or (decision is not None and not decision.allowed):
             outcome = 'refused_by_policy'   # the firewall rejects it, whatever a non-blocking call returned
+            if decision is not None:
+                policy_info = {
+                    'mode': policy.mode,
+                    'action': decision.action,
+                    'would_block': decision.would_block,
+                    'audit_only': decision.audit_only,
+                    'matched_rule': decision.matched_rule,
+                    'reason': decision.reason,
+                }
+            else:
+                policy_info = {
+                    'mode': 'enforce',
+                    'action': 'deny',
+                    'would_block': True,
+                    'audit_only': False,
+                    'matched_rule': None,
+                    'reason': f'IP {ip} is in protected private/reserved range',
+                }
         else:
             outcome = 'connected' if not errno else 'attempted' if errno == EINPROGRESS else 'failed'
-        name = None if listening else self.host_name(box, ip)
+            if decision is not None:
+                policy_info = {
+                    'mode': policy.mode,
+                    'action': decision.action,
+                    'would_block': decision.would_block,
+                    'audit_only': decision.audit_only,
+                    'matched_rule': decision.matched_rule,
+                    'reason': decision.reason,
+                }
         # One fact for a site, not one for each address its name answers with:
         # a registry has a dozen, and a program tries IPv6 before IPv4.
         fact = self.fact(box, 'network', (name or ip, port, event['kind']), who,
                          {'ip': ip, 'port': port, 'host': name, 'addresses': [], 'effect': event['kind'], 'outcomes': {},
                           'basis': {'syscall': event['kind'], 'note': 'the address is what the program asked for; the name is the lookup that answered with it'}}, at_ns)
         fact['outcomes'][outcome] = fact['outcomes'].get(outcome, 0) + 1
+        if policy_info is not None:
+            fact['policy'] = policy_info
         if ip not in fact['addresses'] and len(fact['addresses']) < 32:
             fact['addresses'].append(ip)
         if outcome == 'connected':

@@ -105,7 +105,7 @@ export function SandboxView({ trace, focusCall, onOpenCall }: {
           </span>
           {command.description && <span className="rt-cmd-raw" style={{ paddingLeft: `${depth * 22 + 20}px` }} title={command.command}><CommandText text={command.command} /></span>}
           {did.size > 0 && <span className="rt-chips" style={{ paddingLeft: `${depth * 22 + 20}px` }}>
-            {[...did.values()].slice(0, 8).map((chip) => <span key={chip.key} className={`rt-flag${chip.fail ? ' rt-fail' : ''}`} title={chip.title}>{chip.text}</span>)}
+            {[...did.values()].slice(0, 8).map((chip) => <span key={chip.key} className={`rt-flag${chip.fail ? ' rt-fail' : chip.warn ? ' rt-warn' : ''}`} title={chip.title}>{chip.text}</span>)}
             {did.size > 8 && <span className="rt-flag" title={[...did.values()].slice(8).map((chip) => chip.text).join('\n')}>+{did.size - 8}</span>}
           </span>}
         </td>

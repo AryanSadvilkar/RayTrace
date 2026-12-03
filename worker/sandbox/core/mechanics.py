@@ -24,6 +24,8 @@ import tarfile
 import time
 
 from core import release
+import egress_policy
+import network
 
 LABEL = 'io.raytace.project'
 FORK_OF = 'io.raytace.fork-of'
@@ -48,6 +50,8 @@ HOOKS = Path('/var/lib/raytace/hooks')
 # Each sandbox's restricted files, as set-guardrails last left them, root-only.
 GUARDRAILS = Path('/var/lib/raytace/guardrails')
 GUARDRAILS_IN_SANDBOX = '/opt/raytace-claude/guardrails.json'
+# Each sandbox's egress firewall policy, host-side root-only (never inside /workspace).
+EGRESS_POLICIES = network.EGRESS_POLICIES
 # Which sandbox each container is, for the fact engine (engine.py), root-only.
 CONTAINERS = Path('/var/lib/raytace/containers')
 # The file attribute `chattr +i` sets, and the calls that read and write it.
@@ -908,6 +912,12 @@ def branch(parent_sid, child_sid, *, limits=None, expect_release=None,
 
     # Carry over parent guardrails (restricted, watched, blocked) when inheriting workspace.
     if workspace_mode in ('live', 'snapshot'):
+        parent_policy = EGRESS_POLICIES / f'{parent_sid}.json'
+        if parent_policy.exists():
+            EGRESS_POLICIES.mkdir(parents=True, exist_ok=True, mode=0o700)
+            dest_policy = EGRESS_POLICIES / f'{child_sid}.json'
+            dest_policy.write_bytes(parent_policy.read_bytes())
+            os.chmod(dest_policy, 0o600)
         inherited_guardrails = guardrails_data if guardrails_data is not None else _read_stored_guardrails(parent_sid)
         if inherited_guardrails and (
             inherited_guardrails.get('restricted')
@@ -1070,6 +1080,46 @@ def set_token(sid, token):
         raise ValueError('Invalid sandbox token')
     write_home_files(sid, [('.raytace', 'sandbox-token', token.encode())])
 
+def _container_ip(state):
+    addresses = [joined.get('IPAddress') for joined in (state.get('NetworkSettings', {}).get('Networks') or {}).values()]
+    return next(filter(None, addresses), None)
+
+
+def set_egress_policy(sid, raw_yaml):
+    """Validate and store `raw_yaml` host-side for `sid`; apply immediately if running."""
+    if not re.fullmatch(SANDBOX_ID, sid):
+        raise ValueError('Invalid sandbox ID')
+    state = inspect(sid)
+    policy = egress_policy.parse_egress_policy(raw_yaml)
+    payload = {**policy.to_dict(), 'raw_yaml': raw_yaml}
+    EGRESS_POLICIES.mkdir(parents=True, exist_ok=True, mode=0o700)
+    dest = EGRESS_POLICIES / f'{sid}.json'
+    staged = EGRESS_POLICIES / f'{sid}.json.new'
+    staged.write_text(json.dumps(payload), encoding='utf-8')
+    os.chmod(staged, 0o600)
+    staged.replace(dest)
+    if state.get('State', {}).get('Running'):
+        box_ip = _container_ip(state)
+        if box_ip:
+            network.apply_egress_policy(sid, box_ip, policy)
+    return policy.to_dict()
+
+
+def get_egress_policy(sid):
+    """Return the stored normalized egress policy dict for `sid`, or None."""
+    if not re.fullmatch(SANDBOX_ID, sid):
+        raise ValueError('Invalid sandbox ID')
+    inspect(sid)
+    policy = network.load_sandbox_policy(sid)
+    return policy.to_dict() if policy is not None else None
+
+
+def clear_egress_policy(sid, box_ip=None):
+    """Remove any host-stored egress policy and iptables chain for `sid`."""
+    (EGRESS_POLICIES / f'{sid}.json').unlink(missing_ok=True)
+    network.remove_egress_policy(sid, box_ip=box_ip)
+
+
 def enable_claude(sid, hook):
     """Installs the hook now and keeps the host's copy, which every start puts back."""
     install_claude_hooks(sid, hook)
@@ -1104,6 +1154,14 @@ def start(sid):
     if restricts:
         guardrails(sid, inspect(sid))
     remember(sid)
+    latest_state = inspect(sid)
+    box_ip = _container_ip(latest_state)
+    policy = network.load_sandbox_policy(sid)
+    if box_ip:
+        if policy is not None:
+            network.apply_egress_policy(sid, box_ip, policy)
+        else:
+            network.remove_egress_policy(sid, box_ip=box_ip)
 
 def shell(sid, agent=None, env_file=None):
     """An interactive shell in a started sandbox (start() first); with `agent`,
@@ -1118,8 +1176,10 @@ def shell(sid, agent=None, env_file=None):
     return subprocess.run(['docker', 'exec', '-it', *env_args, sid, '/bin/bash', '-c', line+'exec /bin/bash'], check=False).returncode
 
 def stop(sid):
-    inspect(sid)
+    state = inspect(sid)
+    box_ip = _container_ip(state)
     run('docker', 'stop', '-t', '10', sid)
+    network.remove_egress_policy(sid, box_ip=box_ip)
 
 # Called with the sandbox id by delete(), after its container is gone: a host
 # layer adds its own per-sandbox state here (register_delete_cleanup).
@@ -1141,6 +1201,7 @@ def delete(sid, forget_evidence=False):
         evidence(state['Id'], forget=True)
     (CONTAINERS / (state['Id']+'.json')).unlink(missing_ok=True)
     (HOOKS / (sid+'.mjs')).unlink(missing_ok=True)
+    clear_egress_policy(sid)
     # An immutable file cannot be removed with its volume; chattr -R follows no links.
     if (GUARDRAILS / (sid+'.json')).exists():
         root = subprocess.run(['docker', 'volume', 'inspect', '-f', '{{.Mountpoint}}', sid+'-workspace'], capture_output=True, text=True)
@@ -1193,7 +1254,7 @@ def set_guardrails(sid, state, sent):
     return guardrails(sid, state, lists['restricted'], lists['watched'], blocked)
 
 ACTIONS = ['create', 'branch', 'exec', 'collect-snapshots', 'list', 'start', 'shell', 'stop', 'delete',
-           'set-token', 'enable-claude', 'evidence', 'activity', 'snapshot',
+           'set-token', 'enable-claude', 'set-egress-policy', 'egress-policy', 'evidence', 'activity', 'snapshot',
            'set-guardrails', 'guardrails', 'version']
 
 def version_payload():
@@ -1289,6 +1350,14 @@ def main(extra_actions=None, branch_auth_policy=None, argv=None):
         return print(json.dumps(set_guardrails(opts.id, state, json.loads(sys.stdin.buffer.read(4 * 1024 * 1024)))))
     if opts.action == 'guardrails':
         return print(json.dumps(guardrails(opts.id, state)))
+    if opts.action == 'set-egress-policy':
+        raw_yaml = sys.stdin.buffer.read(1024 * 1024).decode('utf-8')
+        try:
+            return print(json.dumps(set_egress_policy(opts.id, raw_yaml)))
+        except ValueError as error:
+            parser.error(str(error))
+    if opts.action == 'egress-policy':
+        return print(json.dumps(get_egress_policy(opts.id)))
     if opts.action == 'set-token':
         set_token(opts.id, sys.stdin.buffer.read(201).decode().strip())
         print('Sandbox token set')
