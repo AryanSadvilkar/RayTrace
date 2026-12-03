@@ -32,7 +32,7 @@ const LABELS: Record<SandboxLabel['id'], SandboxLabel> = {
 };
 
 /** Tools that change files from inside the agent, starting no program. */
-const WRITERS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'apply_patch']);
+const WRITERS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'apply_patch', 'write', 'edit', 'patch']);
 /** The folder the sandbox snapshots after each call (the hook's RAYTRACE_WORKSPACE). */
 const WORKSPACE = '/workspace';
 

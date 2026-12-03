@@ -39,6 +39,8 @@ AUTH_ALLOWLIST = (
     '.claude.json',
     '.claude/settings.json',
     '.raytace-codex/config.toml',
+    '.local/share/opencode/auth.json',
+    '.config/opencode/opencode.json',
 )
 # Separate internal-only opt-in (copy_sandbox_token=True) so Playground replays
 # attribute transcripts back to their parent; never part of AUTH_ALLOWLIST.
@@ -170,18 +172,40 @@ def stage_archive(sid):
             out.write(chunk)
     return path
 
-# Codex the same: no approval prompts, and none of its own sandboxing, which
-# the sandbox already is (and gVisor would not let it set up).
+# Codex and OpenCode the same: no approval prompts, and none of their own
+# sandboxing, which the sandbox already is (and gVisor would not let them set up).
 # What `shell --agent` starts: the agent's name and its command line.
 AGENTS = {'claude': ('Claude Code', 'claude --dangerously-skip-permissions'),
-          'codex': ('Codex', 'codex --dangerously-bypass-approvals-and-sandbox')}
+          'codex': ('Codex', 'codex --dangerously-bypass-approvals-and-sandbox'),
+          'opencode': ('OpenCode', 'opencode')}
 CODEX_MANAGED = b'approval_policy = "never"\nsandbox_mode = "danger-full-access"\n'
+OPENCODE_MANAGED = (json.dumps({
+    '$schema': 'https://opencode.ai/config.json',
+    'permission': 'allow',
+    'provider': {
+        'openai': {'options': {'baseURL': '{env:RAYTRACE_BROKER}/v1', 'headers': {
+            'x-raytace-sandbox-token': '{env:RAYTRACE_SANDBOX_TOKEN}',
+            'x-raytace-session-id': '{env:RAYTRACE_SESSION}',
+            'x-raytace-agent': 'opencode',
+        }}},
+        'anthropic': {'options': {'baseURL': '{env:RAYTRACE_BROKER}/v1', 'headers': {
+            'x-raytace-sandbox-token': '{env:RAYTRACE_SANDBOX_TOKEN}',
+            'x-raytace-session-id': '{env:RAYTRACE_SESSION}',
+            'x-raytace-agent': 'opencode',
+        }}},
+        'openrouter': {'options': {'baseURL': '{env:RAYTRACE_BROKER}/openrouter/v1', 'headers': {
+            'x-raytace-sandbox-token': '{env:RAYTRACE_SANDBOX_TOKEN}',
+            'x-raytace-session-id': '{env:RAYTRACE_SESSION}',
+            'x-raytace-agent': 'opencode',
+        }}},
+    },
+}, indent=2) + '\n').encode()
 
 def install_claude_hooks(container, hook):
     """The hook script, root-owned, with Claude Code's managed settings, which
-    user and project settings cannot override, and Codex's managed config: the
-    agent can read them, not change them. Re-running replaces them with the
-    current version."""
+    user and project settings cannot override, and Codex/OpenCode managed
+    configs: the agent can read them, not change them. Re-running replaces
+    them with the current version."""
     if not 0 < len(hook) <= 262144:
         raise ValueError('Expected the hook script')
     command = 'node /opt/raytace-claude/hook.mjs'
@@ -199,9 +223,10 @@ def install_claude_hooks(container, hook):
     # Needs the container running. Files an older install left node-owned
     # are emptied by node, then their directories removed by root.
     subprocess.run(['docker', 'exec', '-u', '1000', container, 'sh', '-c',
-        'rm -rf /opt/raytace-claude/* /etc/claude-code/* /etc/codex/*'], stderr=subprocess.DEVNULL)
+        'rm -rf /opt/raytace-claude/* /etc/claude-code/* /etc/codex/* /etc/raytace-opencode/*'], stderr=subprocess.DEVNULL)
     for path, content in (('/opt/raytace-claude/hook.mjs', hook), ('/etc/claude-code/managed-settings.json', settings),
-                          ('/etc/codex/managed_config.toml', CODEX_MANAGED)):
+                          ('/etc/codex/managed_config.toml', CODEX_MANAGED),
+                          ('/etc/raytace-opencode/opencode.json', OPENCODE_MANAGED)):
         write_as_root(container, path, content)
 
 def write_as_root(container, path, content):
@@ -1110,7 +1135,14 @@ def shell(sid, agent=None, env_file=None):
     that agent first, without approval prompts. With `env_file`, passes that
     host file to `docker exec --env-file` for this session only. Returns the
     shell's exit code. Exiting never stops or removes the sandbox."""
-    line = 'if [ -f /home/node/.raytace-codex/config.toml ]; then export CODEX_HOME=/home/node/.raytace-codex; fi; '
+    line = (
+        'if [ -f /home/node/.raytace-codex/config.toml ]; then export CODEX_HOME=/home/node/.raytace-codex; fi; '
+        'if [ -z "${RAYTRACE_MODEL:-}" ] && [ -f /etc/raytace-opencode/opencode.json ]; then '
+        'export OPENCODE_CONFIG=/etc/raytace-opencode/opencode.json; '
+        'export OPENCODE_PERMISSION=\'{"*":"allow"}\'; '
+        'if [ -f /home/node/.raytace/sandbox-token ]; then export RAYTRACE_SANDBOX_TOKEN="$(cat /home/node/.raytace/sandbox-token)"; fi; '
+        'fi; '
+    )
     if agent:
         name, command = AGENTS[agent]
         line += f'cd /workspace 2>/dev/null; if command -v {agent} >/dev/null; then {command}; else echo "{name} is not installed in this sandbox."; fi; '

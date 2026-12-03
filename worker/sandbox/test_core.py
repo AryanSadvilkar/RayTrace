@@ -431,5 +431,32 @@ class BridgeFrontTests(unittest.TestCase):
             self.assertIsNone(network.front_port())
 
 
+class OpenCodeTests(unittest.TestCase):
+    def test_opencode_agent_auth_and_managed_config(self):
+        self.assertEqual(mechanics.AGENTS['opencode'], ('OpenCode', 'opencode'))
+        self.assertIn('.local/share/opencode/auth.json', mechanics.AUTH_ALLOWLIST)
+        self.assertIn('.config/opencode/opencode.json', mechanics.AUTH_ALLOWLIST)
+        managed = json.loads(mechanics.OPENCODE_MANAGED.decode())
+        self.assertEqual(managed['permission'], 'allow')
+        self.assertEqual(managed['provider']['openai']['options']['baseURL'], '{env:RAYTRACE_BROKER}/v1')
+        self.assertEqual(managed['provider']['anthropic']['options']['baseURL'], '{env:RAYTRACE_BROKER}/v1')
+        self.assertEqual(managed['provider']['openrouter']['options']['baseURL'], '{env:RAYTRACE_BROKER}/openrouter/v1')
+        self.assertEqual(managed['provider']['openai']['options']['headers']['x-raytace-agent'], 'opencode')
+
+    def test_install_hooks_and_shell_export_opencode_env(self):
+        writes = []
+        with mock.patch.object(mechanics, 'write_as_root', side_effect=lambda *args: writes.append(args)), \
+                mock.patch('subprocess.run', return_value=mock.Mock(returncode=0)) as sub:
+            mechanics.install_claude_hooks(SID, b'// hook script\n')
+            mechanics.shell(SID, agent='opencode')
+        paths = [path for _container, path, _content in writes]
+        self.assertIn('/etc/raytace-opencode/opencode.json', paths)
+        shell_cmd = sub.call_args[0][0][-1]
+        self.assertIn('OPENCODE_CONFIG=/etc/raytace-opencode/opencode.json', shell_cmd)
+        self.assertIn('OPENCODE_PERMISSION', shell_cmd)
+        self.assertIn('RAYTRACE_SANDBOX_TOKEN', shell_cmd)
+        self.assertIn('command -v opencode', shell_cmd)
+
+
 if __name__ == '__main__':
     unittest.main()

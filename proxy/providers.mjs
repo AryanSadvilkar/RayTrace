@@ -41,17 +41,24 @@ export function providerConfig(env = process.env) {
 }
 
 export function routeRequest(config, req, body) {
-  const anthropic = req.headers['anthropic-version'] || req.url?.startsWith('/v1/messages');
-  const provider = anthropic ? 'anthropic' : config.mode === 'openrouter' ? 'openrouter' : 'openai';
+  const rawUrl = req.url || '';
+  const routePath = rawUrl.split('?')[0];
+  const openrouterPrefix = routePath.startsWith('/openrouter/v1/');
+  const upstreamUrlPath = openrouterPrefix ? rawUrl.slice('/openrouter'.length) : rawUrl;
+  const upstreamRoutePath = openrouterPrefix ? routePath.slice('/openrouter'.length) : routePath;
+  const anthropic = req.headers['anthropic-version'] || upstreamRoutePath.startsWith('/v1/messages');
+  const explicitOpenrouter = openrouterPrefix || req.headers['x-raytace-upstream'] === 'openrouter';
+  const provider = anthropic ? 'anthropic' : (config.mode === 'openrouter' || explicitOpenrouter) ? 'openrouter' : 'openai';
   let payload = null;
   try { payload = JSON.parse(body); } catch { /* Native non-JSON requests pass through. */ }
-  let headers = Object.fromEntries(Object.entries(req.headers).filter(([key]) => !['host', 'content-length', 'connection'].includes(key)));
-  if (provider === 'openrouter') {
-    if (req.method !== 'POST' || !['/v1/responses', '/v1/chat/completions'].includes(req.url)) {
+  let headers = Object.fromEntries(Object.entries(req.headers).filter(([key]) =>
+    !['host', 'content-length', 'connection'].includes(key) && !key.startsWith('x-raytace-')));
+  if (provider === 'openrouter' && config.mode === 'openrouter') {
+    if (req.method !== 'POST' || !['/v1/responses', '/v1/chat/completions'].includes(upstreamRoutePath)) {
       throw new Error('OpenRouter routing supports POST /v1/responses and /v1/chat/completions only.');
     }
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error('OpenRouter requests require a JSON object.');
-    if (req.url === '/v1/responses' && (payload.store === true || payload.previous_response_id || payload.conversation)) {
+    if (upstreamRoutePath === '/v1/responses' && (payload.store === true || payload.previous_response_id || payload.conversation)) {
       throw new Error('OpenRouter requires full conversation history with store:false and no previous_response_id or conversation. Start a fresh session.');
     }
     // Native model names use the configured default; explicit aliases/IDs select a model.
@@ -61,5 +68,5 @@ export function routeRequest(config, req, body) {
     // Never send the client's OpenAI/ChatGPT credentials or account headers to OpenRouter.
     headers = { 'content-type': 'application/json', authorization: `Bearer ${config.apiKey}` };
   }
-  return { provider, payload, body, headers, url: `${config.upstreams[provider]}${req.url}` };
+  return { provider, payload, body, headers, url: `${config.upstreams[provider]}${upstreamUrlPath}` };
 }

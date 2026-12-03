@@ -82,7 +82,7 @@ raytrace sandbox create --from <parent-id> [--local] [--name <name>] \
 
 | Command | Description |
 |---|---|
-| `raytrace connect [id] [--local] [--claude \| --codex]` | Open an interactive shell in a sandbox (alias: `raytrace sandbox shell [id]`). `--claude` or `--codex` launches that agent directly. |
+| `raytrace connect [id] [--local] [--claude \| --codex \| --opencode]` | Open an interactive shell in a sandbox (alias: `raytrace sandbox shell [id]`). `--claude`, `--codex`, or `--opencode` launches that agent directly. |
 | `raytrace sandbox list [--local]` | List live sandboxes with status, size, master, env profile, and parent lineage. |
 | `raytrace sandbox start [id] [--size small\|medium\|large]` | Start a stopped or archived sandbox (optionally resizing on cloud). |
 | `raytrace sandbox stop [id]` | Stop a running sandbox while keeping its files. |
@@ -137,12 +137,21 @@ Org-scoped secrets encrypted at rest (AES-256-GCM), injected **at exec time only
 
 ---
 
-## Editor MCP, Codex & Model Keys
+## Editor MCP, Agents & Model Keys
 
 | Command | Description |
 |---|---|
 | `raytrace mcp` | Run the stdio MCP server for Claude Code, Cursor, VS Code, or Codex (`npx -y @raytrace-cli/cli@latest mcp`). |
 | `raytrace codex [args...]` | Launch Codex routed through your local RayTrace proxy. |
+| `raytrace opencode [args...]` | Launch OpenCode (`sst/opencode`) routed through your local RayTrace proxy. |
 | `raytrace key` | Show configured optional dashboard AI keys (`openrouter`, `typesafe`). |
 | `raytrace key openrouter [--remove]` | Set or remove your OpenRouter key (summaries, recaps, Chain of thought proposals). |
 | `raytrace key typesafe [--remove]` | Set or remove your TypeSafe (Jev) key (Chain of thought probability ranking and command severity). |
+
+## OpenCode (`sst/opencode`)
+
+Run OpenCode in an isolated sandbox or locally on your host with every prompt, response, and tool call recorded through the RayTrace proxy:
+
+- **Sandbox:** `raytrace sandbox create --agent opencode` (add `--local` for a local Lima VM sandbox, or launch later with `raytrace connect <id> --opencode`). Inside the sandbox, `/etc/raytace-opencode/opencode.json`, `OPENCODE_CONFIG`, and `OPENCODE_PERMISSION` are pre-configured so `openai`, `anthropic`, and `openrouter` requests route through `RAYTRACE_BROKER` with `x-raytace-sandbox-token`, `x-raytace-session-id`, and `x-raytace-agent: opencode`.
+- **Host CLI:** `raytrace opencode [args...]` sets `OPENCODE_CONFIG_CONTENT`, `OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`, `OPENROUTER_API_KEY` (when configured), and `OPENCODE_PERMISSION` so `openai`, `anthropic`, and `raytrace_openrouter` route through `RAYTRACE_PROXY_URL` using `RAYTRACE_API_TOKEN`. Pass `-m <model>` / `--model <model>`, or set `RAYTRACE_PROVIDER` / `RAYTRACE_OPENROUTER_MODEL`.
+- **Tool-call attribution:** Model requests over OpenAI Chat Completions, Responses API, and Anthropic Messages (JSON or SSE) normalize OpenCode tool calls (`bash`, `read`, `write`, `edit`, `patch`, `grep`, `glob`, `list`, `webfetch`, `websearch`, `todowrite`, `todoread`, `task`, `skill`, `question`) and camelCase arguments (`filePath`, `oldString`, `newString`, `patchText`) to RayTrace's canonical tool-call shape (`Bash`, `Read`, `Write`, `Edit`, `apply_patch`, `Grep`, `Glob`, `LS`, etc.) so runtime attribution links syscalls, file accesses, and network facts to each tool call.

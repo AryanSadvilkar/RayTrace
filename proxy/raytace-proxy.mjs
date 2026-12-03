@@ -11,6 +11,7 @@ import { homedir } from 'node:os';
 import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { join, dirname, resolve, extname, sep } from 'node:path';
 import { exchangesFromTranscript, parseTranscript, toolResultsFromTranscript } from './claude-code-adapter.mjs';
+import { isOpenCodeRequest, normalizeOpenCodeExchange } from './opencode-adapter.mjs';
 import { replayEligibility, createExperiment, runExperiment } from './experiment-engine.mjs';
 import { loadEnvFile } from 'node:process';
 import { providerConfig, routeRequest, selectModel } from './providers.mjs';
@@ -935,8 +936,10 @@ const server = createServer(async (req, res) => {
   const spanId = randomUUID();
   const sessionId = req.headers['x-raytace-session-id'];
   const sessionStartedAt = req.headers['x-raytace-session-started-at'];
-  const session = typeof sessionId === 'string' && /^(?:[a-f0-9-]{36}|rtp-[a-f0-9]{32})$/.test(sessionId) && typeof sessionStartedAt === 'string' && Number.isFinite(Date.parse(sessionStartedAt))
+  const session = typeof sessionId === 'string' && /^(?:[a-f0-9-]{36}|rt[pf]-[a-f0-9]{32})$/.test(sessionId) && typeof sessionStartedAt === 'string' && Number.isFinite(Date.parse(sessionStartedAt))
     ? { session_id: sessionId, session_started_at: new Date(sessionStartedAt).toISOString() } : fallbackSession;
+  const routePath = (req.url || '').split('?')[0];
+  const openCode = isOpenCodeRequest(req, routed.payload);
   const requestPayload = routed.payload;
   try {
     const response = await fetch(routed.url, { method: req.method, headers: routed.headers, body: ['GET', 'HEAD'].includes(req.method || '') ? undefined : routed.body, duplex: 'half' });
@@ -947,14 +950,30 @@ const server = createServer(async (req, res) => {
       else if (contentType.includes('text/event-stream')) responsePayload = parseSseResponse(responseBody);
     }
     const replayHeaders = routed.headers;
-    if (requestPayload && responsePayload && req.url.endsWith('/responses') && response.ok) {
+    if (requestPayload && responsePayload && routePath.endsWith('/responses') && response.ok) {
       liveExchanges.set(spanId, { payload: requestPayload, response: responsePayload, provider: selectedProvider, route: req.url, upstreamUrl: routed.url, headers: replayHeaders });
       while (liveExchanges.size > 10) liveExchanges.delete(liveExchanges.keys().next().value);
       setTimeout(() => liveExchanges.delete(spanId), 30 * 60 * 1000).unref();
     }
     const completedAt = new Date().toISOString();
-    const metrics = requestMetrics({ timestamp: started, completed_at: completedAt, provider: selectedProvider, response: { payload: responsePayload } });
-    await record({ ...session, metrics, event_type: 'model.exchange', trace_id: traceId, span_id: spanId, parent_span_id: req.headers['x-raytace-parent-span-id'] || null, timestamp: started, completed_at: completedAt, provider: selectedProvider, route: req.url, method: req.method, request: { headers: safeHeaders(routed.headers), bytes: routed.body.length, sha256: hash(routed.body), payload: requestPayload && redact(requestPayload) }, response: { status: response.status, headers: safeHeaders(Object.fromEntries(response.headers)), bytes: responseBody.length, sha256: hash(responseBody), payload: responsePayload && redact(responsePayload) } });
+    let recorded = {
+      ...session,
+      ...(openCode ? { agent_name: 'opencode' } : {}),
+      event_type: 'model.exchange',
+      trace_id: traceId,
+      span_id: spanId,
+      parent_span_id: req.headers['x-raytace-parent-span-id'] || null,
+      timestamp: started,
+      completed_at: completedAt,
+      provider: selectedProvider,
+      route: routePath,
+      method: req.method,
+      request: { headers: safeHeaders(routed.headers), bytes: routed.body.length, sha256: hash(routed.body), payload: requestPayload && redact(requestPayload) },
+      response: { status: response.status, headers: safeHeaders(Object.fromEntries(response.headers)), bytes: responseBody.length, sha256: hash(responseBody), payload: responsePayload && redact(responsePayload) },
+    };
+    if (openCode) recorded = normalizeOpenCodeExchange(recorded);
+    recorded.metrics = requestMetrics({ timestamp: started, completed_at: completedAt, provider: selectedProvider, response: { payload: recorded.response?.payload } });
+    await record(recorded);
     // fetch decodes compressed bodies; original encoding/length no longer apply.
     const downstreamHeaders = Object.fromEntries(response.headers);
     delete downstreamHeaders['content-encoding'];
@@ -1014,6 +1033,31 @@ function recordExit(row) {
   return db.recordProcessExit({ containerId: row.container_id, projectId: row.session_id ?? null, raw: row.raw,
     endedMs: row.ended_ms ?? null, exit_code: row.exit_code ?? null, signal: row.signal ?? null });
 }
-// Local sandboxes' Claude Code transcripts (raytrace sandbox create --local).
-startSandboxBridge({ dataDir, port: Number(process.env.RAYTRACE_BRIDGE_PORT || 8799), ingest: ingestFromSandbox });
+// Local sandboxes' Claude Code transcripts and OpenCode model bridge (raytrace sandbox create --local).
+startSandboxBridge({
+  dataDir,
+  port: Number(process.env.RAYTRACE_BRIDGE_PORT || 8799),
+  ingest: ingestFromSandbox,
+  forwardModel: async ({ sandbox, createdAt, req, body, res }) => {
+    const headers = Object.fromEntries(Object.entries(req.headers).filter(([key]) =>
+      !['host', 'content-length', 'connection', 'x-raytace-sandbox-token'].includes(key)));
+    headers['x-raytace-session-id'] = sandbox;
+    headers['x-raytace-session-started-at'] = createdAt || new Date().toISOString();
+    if (routing.mode === 'openrouter' && !headers['anthropic-version'] && !req.url?.startsWith('/v1/messages')) {
+      headers.authorization = `Bearer ${apiToken}`;
+    }
+    const upstream = await fetch(`http://127.0.0.1:${server.address().port}${req.url}`, {
+      method: req.method,
+      headers,
+      body,
+    });
+    const outHeaders = Object.fromEntries(upstream.headers);
+    delete outHeaders['content-encoding'];
+    delete outHeaders['transfer-encoding'];
+    const responseBody = Buffer.from(await upstream.arrayBuffer());
+    outHeaders['content-length'] = String(responseBody.length);
+    res.writeHead(upstream.status, outHeaders);
+    res.end(responseBody);
+  },
+});
 for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => { try { gvisorForwarder?.stop(); db.close(); } finally { process.exit(0); } });

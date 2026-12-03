@@ -100,8 +100,7 @@ raytrace open                               # run in another terminal to open th
 ```
 
 - The sandbox is named after the folder. Use `--name my-box` to choose the name.
-- Use `--codex` instead of `--claude` to start Codex, or leave both off for a
-  plain shell where you run `claude` or `codex` yourself.
+- Pass `--agent claude`, `--agent codex`, or `--agent opencode` to `sandbox create` (or `--claude`, `--codex`, `--opencode` on `raytrace connect`) to launch that agent directly, or leave them off for a plain shell where you run `claude`, `codex`, or `opencode` yourself.
 - `connect` prints a link to the dashboard showing only this sandbox's prompts.
   Run `raytrace open` to open the full local dashboard and sign your browser in.
   The dashboard is at `http://127.0.0.1:8797` by default. If you set
@@ -175,21 +174,21 @@ cloud, `raytrace upload logs --sandbox my-box` sends them to
 
 ### Inside the sandbox
 
-Claude Code and Codex are preinstalled. `--claude` starts Claude Code with
-`--dangerously-skip-permissions`, and `--codex` starts Codex with
-`--dangerously-bypass-approvals-and-sandbox`. The sandbox's own settings, which
-the agent can't change, make this the default too, so typing `claude` or
-`codex` yourself works the same way. The sandbox is what keeps the agent
+Claude Code, Codex, and OpenCode (`sst/opencode`) are preinstalled. `--claude` starts Claude Code with
+`--dangerously-skip-permissions`, `--codex` starts Codex with
+`--dangerously-bypass-approvals-and-sandbox`, and `--opencode` starts OpenCode with
+managed `/etc/raytace-opencode/opencode.json` and `OPENCODE_PERMISSION={"*":"allow"}`. The sandbox's own settings, which
+the agent can't change, make this the default too, so typing `claude`, `codex`, or
+`opencode` yourself works the same way. The sandbox is what keeps the agent
 contained, and every command is recorded.
 
 Files a project's owner restricts in the dashboard (**Initial scan**) can't be
-changed by the agent, whatever it tries. Sign in to Claude Code or Codex inside
+changed by the agent, whatever it tries. Sign in to Claude Code, Codex, or OpenCode inside
 the sandbox, as you would on your machine; the sign-in stays until you destroy
 it. Exiting the agent drops you into the sandbox's shell, and exiting that
 leaves the sandbox running. `raytrace connect` takes you back.
 
-In local sandboxes, Codex's prompts don't reach the dashboard's **Prompts**
-page yet. Its commands, file changes and network connections are recorded.
+OpenCode requests over OpenAI, Anthropic, or OpenRouter route through the RayTrace proxy/broker so prompts, responses, and normalized tool calls reach the dashboard alongside commands, file changes, and network connections. In local sandboxes, Codex's prompts don't reach the dashboard's **Prompts** page yet; its commands, file changes and network connections are still recorded.
 
 ---
 

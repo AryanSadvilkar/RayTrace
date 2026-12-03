@@ -203,25 +203,28 @@ WantedBy=multi-user.target
     run('systemctl', 'enable', *(f'raytace-{name}' for name in UNITS))
 
 
-def agent_versions(claude=None, codex=None):
+def agent_versions(claude=None, codex=None, opencode=None):
     """The exact agent versions the image is built with: given, or this core's tested ones (agents.json)."""
     tested = json.loads((SOURCE / 'agents.json').read_text())
-    return {'claude_code': claude or tested['claude_code'], 'codex': codex or tested['codex']}
+    return {'claude_code': claude or tested['claude_code'], 'codex': codex or tested['codex'],
+            'opencode': opencode or tested['opencode']}
 
 
 def installed_agents(tag):
-    """What `claude --version` and `codex --version` say in an image."""
+    """What `claude --version`, `codex --version`, and `opencode --version` say in an image."""
     def ask(program):
         out = subprocess.run(['docker', 'run', '--rm', '--network=none', '--entrypoint', program, tag, '--version'],
                              capture_output=True, text=True, timeout=120)
         return (out.stdout or out.stderr).strip()
-    return {'claude_code': ask('claude'), 'codex': ask('codex')}
+    return {'claude_code': ask('claude'), 'codex': ask('codex'), 'opencode': ask('opencode')}
 
 
 def image(tag, versions, write_default=True):
     """Builds the agent image with these exact agent versions and checks it has them; its image id."""
     run('docker', 'build', '-t', tag, '--build-arg', f'CLAUDE_CODE_VERSION={versions["claude_code"]}',
-        '--build-arg', f'CODEX_VERSION={versions["codex"]}', '-f', str(SOURCE / 'Dockerfile'), str(SOURCE))
+        '--build-arg', f'CODEX_VERSION={versions["codex"]}',
+        '--build-arg', f'OPENCODE_VERSION={versions["opencode"]}',
+        '-f', str(SOURCE / 'Dockerfile'), str(SOURCE))
     found = installed_agents(tag)
     for key, wanted in versions.items():
         if wanted not in found[key]:
@@ -275,6 +278,7 @@ if __name__ == '__main__':
     parser.add_argument('--image-tag', help='image: the tag to build (default raytace-gvisor-agent:<core version>)')
     parser.add_argument('--claude-code', help='image: exact @anthropic-ai/claude-code version')
     parser.add_argument('--codex', help='image: exact @openai/codex version')
+    parser.add_argument('--opencode', help='image: exact opencode-ai version')
     opts = parser.parse_args()
     if platform.system() != 'Linux' or os.geteuid() != 0:
         raise SystemExit('Run this setup with sudo on the sandbox host (inside the RayTrace Linux VM locally).')
@@ -290,7 +294,7 @@ if __name__ == '__main__':
         elif step == 'image':
             sys.path.insert(0, str(SOURCE))
             from core import version
-            image(opts.image_tag or f'raytace-gvisor-agent:{version() or "dev"}', agent_versions(opts.claude_code, opts.codex))
+            image(opts.image_tag or f'raytace-gvisor-agent:{version() or "dev"}', agent_versions(opts.claude_code, opts.codex, opts.opencode))
         elif step == 'activate':
             activate()
     print('Ready.')

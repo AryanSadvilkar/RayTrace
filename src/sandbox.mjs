@@ -206,6 +206,15 @@ export function validateSize(raw) {
   return size;
 }
 
+export function validateAgent(raw) {
+  if (raw == null || raw === '') return null;
+  const agent = String(raw).trim().toLowerCase();
+  if (!AGENTS[agent]) {
+    throw new UsageError(`Invalid agent "${raw}". Choose one of: ${Object.keys(AGENTS).join(', ')}.`);
+  }
+  return agent;
+}
+
 export function formatActionError(error) {
   if (!(error instanceof ApiError)) return error;
   const code = error.data?.code;
@@ -248,7 +257,7 @@ export function buildMultipartUpload(metadata, archive) {
 
 /** Create a cloud sandbox from a packed project (or empty JSON body when `archive` is null
  * and `master` is provided). A credit refusal comes back as an ApiError. */
-export function upload(archive, name, useCredit, size = null, envProfile = null, master = null, model = {}) {
+export function upload(archive, name, useCredit, size = null, envProfile = null, master = null, model = {}, agent = null) {
   const cleanName = name.replace(/[^A-Za-z0-9._ -]/g, '-').slice(0, 100);
   if (!archive) {
     const metadata = {
@@ -257,6 +266,7 @@ export function upload(archive, name, useCredit, size = null, envProfile = null,
       ...(master ? { master } : {}),
       ...(envProfile ? { env_profile: envProfile } : {}),
       ...(useCredit ? { beta_credit: true } : {}),
+      ...(agent ? { agent } : {}),
       ...model,
     };
     return call('POST', '/v1/sandboxes', { body: JSON.stringify(metadata), headers: JSON_HEADERS });
@@ -268,12 +278,18 @@ export function upload(archive, name, useCredit, size = null, envProfile = null,
       ...(master ? { master } : {}),
       ...(envProfile ? { env_profile: envProfile } : {}),
       ...(useCredit ? { beta_credit: true } : {}),
+      ...(agent ? { agent } : {}),
       ...model,
     };
     const { contentType, body } = buildMultipartUpload(metadata, archive);
     return call('POST', '/v1/sandboxes', { body, headers: { 'content-type': contentType } });
   }
-  const headers = { 'content-type': 'application/gzip', 'x-raytrace-name': cleanName, ...modelHeaders(model) };
+  const headers = {
+    'content-type': 'application/gzip',
+    'x-raytrace-name': cleanName,
+    ...(agent ? { 'x-raytrace-agent': agent } : {}),
+    ...modelHeaders(model),
+  };
   if (size) headers['x-raytrace-size'] = size;
   if (useCredit) headers['x-raytrace-beta-credit'] = '1';
   return call('POST', '/v1/sandboxes', { body: archive, headers });
@@ -553,12 +569,16 @@ export async function create(flags) {
     connecting = { repo, ...(root ? hereFor(repo) : {}) };
   }
   const requestedSize = flags.local ? null : validateSize(flags.size);
+  const agent = validateAgent(flags.agent);
+  const shouldLaunch = Boolean(agent && (flags.launch === true || (flags.launch !== false && interactive())));
   // What the machine lacks is said before the project is read, and Lima fetched if agreed.
   const localName = flags.local ? local.sandboxName(flags, root) : null;
   if (flags.local) await local.preflight(flags, { confirm, interactive });
   const project = root ? listProject(root) : null;
   // The same files, packed the same way, as a cloud sandbox gets: only the copy stays here.
-  if (flags.local) return local.create(localName, { root, ...project, archive: await pack(root, project.files) });
+  if (flags.local) {
+    return local.create(localName, { root, ...project, archive: await pack(root, project.files), agent, launch: shouldLaunch });
+  }
 
   // A local sandbox never uses the beta grant.
   const { plan, beta } = await creditPlan();
@@ -580,7 +600,7 @@ export async function create(flags) {
   const envProfileName = flags['env-profile'] || null;
   let box;
   try {
-    box = await upload(archive, name, useCredit, requestedSize, envProfileName, masterRef, model);
+    box = await upload(archive, name, useCredit, requestedSize, envProfileName, masterRef, model, agent);
   } catch (error) {
     if (!useCredit || !isCreditRefusal(error)) throw formatActionError(error);
     say(error.status === 410 ? 'Your free beta sandbox expired before it was created.'
@@ -589,7 +609,7 @@ export async function create(flags) {
       throw new Error('Not created as your free beta sandbox; no sandbox was created.');
     }
     try {
-      box = await upload(archive, name, false, requestedSize, envProfileName, masterRef, model);
+      box = await upload(archive, name, false, requestedSize, envProfileName, masterRef, model, agent);
     } catch (retryError) {
       throw formatActionError(retryError);
     }
@@ -617,12 +637,13 @@ export async function create(flags) {
     }
   }
   if (box.model_billing_mode === 'managed') say(describeModel(box));
-  else say('The first time, Claude Code (or Codex) asks you to sign in inside the sandbox: use your own account.');
-  say(`Open it:  raytrace connect ${box.id}`);
+  else say('The first time, Claude Code (or Codex / OpenCode) asks you to sign in inside the sandbox: use your own account.');
+  say(`Open it:  raytrace connect ${box.id}${agent ? ` --${agent}` : ''}`);
   if (notConnected) {
     throw new Error(`${box.id} was created, but not connected to GitHub: ${notConnected.message}\n`
       + `Try again: raytrace sandbox repos ${box.id} --add ${connecting.repo} --connect`);
   }
+  if (shouldLaunch) await shell(box.id, { agent });
 }
 
 export async function list(flags = {}) {
@@ -769,7 +790,7 @@ export async function shell(id, flags = {}) {
     req.on('upgrade', (_response, socket, head) => {
       const agent = AGENTS[flags.agent];
       say(agent ? `Connected to ${id}, starting ${agent.name} without approval prompts (the sandbox is what contains it); when it exits you are in the sandbox's shell. The sandbox keeps running.\n`
-        : `Connected to ${id}. Run \`claude\` (or codex) here; exit to leave. The sandbox keeps running.\n`);
+        : `Connected to ${id}. Run \`claude\`, \`codex\`, or \`opencode\` here; exit to leave. The sandbox keeps running.\n`);
       if (head.length) stdout.write(head);
       // The API's shell takes no command: the agent is started by typing it, which the terminal holds until the shell reads it.
       if (agent) socket.write(`${agent.command}\r`);

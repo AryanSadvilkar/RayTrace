@@ -86,12 +86,14 @@ export function omitToolChunkIds(value) {
 // --- native tools ------------------------------------------------------------------
 
 // Tools that work on files inside the agent: no program starts, so a sandbox
-// has no process to see for them. Claude Code's, and Codex's apply_patch.
+// has no process to see for them. Claude Code's, Codex's apply_patch, and OpenCode's.
 const FILE_TOOLS = { Read: 'read', NotebookRead: 'read', Write: 'wrote', Edit: 'wrote', MultiEdit: 'wrote', NotebookEdit: 'wrote',
-  apply_patch: 'wrote', Glob: 'listed', LS: 'listed', Grep: 'listed' };
+  apply_patch: 'wrote', Glob: 'listed', LS: 'listed', Grep: 'listed',
+  read: 'read', write: 'wrote', edit: 'wrote', patch: 'wrote', glob: 'listed', list: 'listed', ls: 'listed', grep: 'listed' };
 // Others that run inside the agent too; so does every MCP tool (mcp__server__tool).
 const AGENT_TOOLS = new Set(['TodoWrite', 'TodoRead', 'WebFetch', 'WebSearch', 'Task', 'Agent', 'Skill', 'ToolSearch', 'AskUserQuestion', 'ExitPlanMode', 'EnterPlanMode',
-  'update_plan', 'view_image', 'web_search']);
+  'update_plan', 'view_image', 'web_search',
+  'todowrite', 'todoread', 'webfetch', 'websearch', 'task', 'skill', 'question']);
 
 function toolArgs(argsRaw) {
   if (argsRaw && typeof argsRaw === 'object' && !Array.isArray(argsRaw)) return argsRaw;
@@ -109,12 +111,12 @@ export function callKind(name) {
 export function nativeFileOperation(name, argsRaw) {
   if (!Object.hasOwn(FILE_TOOLS, name)) return null;
   const args = toolArgs(argsRaw) ?? {};
-  const path = [args.file_path, args.notebook_path, args.path].find((value) => typeof value === 'string' && value);
+  const path = [args.file_path, args.filePath, args.notebook_path, args.path].find((value) => typeof value === 'string' && value);
   // A search that prints matching lines puts file contents in context.
-  const op = name === 'Grep' && args.output_mode === 'content' ? 'read' : FILE_TOOLS[name];
+  const op = (name === 'Grep' || name === 'grep') && args.output_mode === 'content' ? 'read' : FILE_TOOLS[name];
   const pattern = typeof args.pattern === 'string' ? args.pattern : null;
   if (!path && !pattern) return null;
-  const range = name === 'Read' && Number.isFinite(args.offset) ? `, from line ${args.offset}` : '';
+  const range = (name === 'Read' || name === 'read') && Number.isFinite(args.offset) ? `, from line ${args.offset}` : '';
   return { op, path: path ?? '.',
-    text: name === 'Grep' ? `"${pattern ?? ''}" in ${path ?? '.'}` : name === 'Glob' ? `${pattern ?? '*'}${path ? ` in ${path}` : ''}` : `${path}${range}` };
+    text: (name === 'Grep' || name === 'grep') ? `"${pattern ?? ''}" in ${path ?? '.'}` : (name === 'Glob' || name === 'glob') ? `${pattern ?? '*'}${path ? ` in ${path}` : ''}` : `${path}${range}` };
 }

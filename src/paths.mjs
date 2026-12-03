@@ -12,6 +12,7 @@ export const paths = {
   root,
   proxy: join(root, 'proxy', 'raytace-proxy.mjs'),
   codex: join(root, 'proxy', 'codex.mjs'),
+  opencode: join(root, 'proxy', 'opencode.mjs'),
   hook: join(root, 'proxy', 'claude-code-hook.mjs'),
   dashboard: join(root, 'dist', 'dashboard'),
   get home() { return home(); },
