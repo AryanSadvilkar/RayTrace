@@ -1,0 +1,392 @@
+"""Unit tests for the sandbox egress policy parser, validator, and evaluator.
+
+Run via `npm test` (egress-policy.test.mjs), `python3 -B test/test_egress_policy.py`,
+or `python3 -B -m unittest test/test_egress_policy.py`.
+"""
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'worker' / 'sandbox'))
+import egress_policy  # noqa: E402
+from egress_policy import (  # noqa: E402
+    EgressPolicy,
+    PolicyDecision,
+    _parse_yaml_subset,
+    audit_connections,
+    load_egress_policy,
+    parse_egress_policy,
+)
+import network  # noqa: E402
+
+
+class ValidPolicyParsingTests(unittest.TestCase):
+    def test_defaults_when_fields_omitted_or_empty(self):
+        policy = parse_egress_policy('')
+        self.assertEqual(policy.mode, 'enforce')
+        self.assertEqual(policy.default, 'deny')
+        self.assertEqual(policy.rules, ())
+
+        policy_comments = parse_egress_policy('# just a comment\n---\n')
+        self.assertEqual((policy_comments.mode, policy_comments.default, policy_comments.rules), ('enforce', 'deny', ()))
+
+    def test_valid_rules_domains_ips_cidrs_and_ports(self):
+        raw = """
+        # Sandbox egress firewall policy
+        mode: audit
+        default: allow
+        rules:
+          - action: allow
+            domain: API.OpenAI.COM # mixed case normalized
+            port: 443
+          - action: allow
+            domain: '*.GitHub.COM'
+            port: [80, 443]
+          - action: deny
+            ip: 93.184.216.34
+            port:
+              - 8080
+              - 8443
+          - action: deny
+            cidr: 198.51.100.0/24
+          - action: allow
+            ip: 2001:db8::1
+          - action: deny
+            cidr: 2001:db8:abcd::/48
+        """
+        policy = parse_egress_policy(raw)
+        self.assertEqual(policy.mode, 'audit')
+        self.assertEqual(policy.default, 'allow')
+        self.assertEqual(len(policy.rules), 6)
+
+        self.assertEqual(policy.rules[0].action, 'allow')
+        self.assertEqual(policy.rules[0].domain, 'api.openai.com')
+        self.assertEqual(policy.rules[0].ports, (443,))
+
+        self.assertEqual(policy.rules[1].domain, '*.github.com')
+        self.assertEqual(policy.rules[1].ports, (80, 443))
+
+        self.assertEqual(str(policy.rules[2].network), '93.184.216.34/32')
+        self.assertEqual(policy.rules[2].ports, (8080, 8443))
+
+        self.assertEqual(str(policy.rules[3].network), '198.51.100.0/24')
+        self.assertIsNone(policy.rules[3].ports)
+
+        self.assertEqual(str(policy.rules[4].network), '2001:db8::1/128')
+        self.assertEqual(str(policy.rules[5].network), '2001:db8:abcd::/48')
+
+    def test_load_egress_policy_from_file(self):
+        yaml_text = (
+            'mode: enforce\n'
+            'default: deny\n'
+            'rules:\n'
+            '  - action: allow\n'
+            '    domain: pypi.org\n'
+            '    port: 443\n'
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            policy_path = Path(folder) / 'egress.yaml'
+            policy_path.write_text(yaml_text, encoding='utf-8')
+            policy = load_egress_policy(policy_path)
+            self.assertEqual(policy.mode, 'enforce')
+            self.assertEqual(policy.default, 'deny')
+            self.assertEqual(len(policy.rules), 1)
+            self.assertEqual(policy.rules[0].domain, 'pypi.org')
+
+    def test_cidr_non_strict_host_bits_accepted(self):
+        policy = parse_egress_policy('rules:\n  - action: allow\n    cidr: 203.0.113.42/24\n')
+        self.assertEqual(str(policy.rules[0].network), '203.0.113.0/24')
+
+    def test_stdlib_yaml_subset_parser_directly(self):
+        parsed = _parse_yaml_subset(
+            'mode: enforce\n'
+            'rules:\n'
+            '  - action: allow\n'
+            '    domain: "api.anthropic.com"\n'
+            '    port: [\n'
+            '      80,\n'
+            '      443\n'
+            '    ]\n'
+        )
+        self.assertEqual(
+            parsed,
+            {
+                'mode': 'enforce',
+                'rules': [
+                    {'action': 'allow', 'domain': 'api.anthropic.com', 'port': [80, 443]},
+                ],
+            },
+        )
+
+
+class InvalidPolicyValidationTests(unittest.TestCase):
+    def test_invalid_mode_and_default(self):
+        with self.assertRaises(ValueError):
+            parse_egress_policy('mode: permissive\n')
+        with self.assertRaises(ValueError):
+            parse_egress_policy('default: drop\n')
+        with self.assertRaises(ValueError):
+            parse_egress_policy('mode: true\n')
+
+    def test_invalid_action(self):
+        with self.assertRaises(ValueError):
+            parse_egress_policy('rules:\n  - action: reject\n    domain: example.com\n')
+        with self.assertRaises(ValueError):
+            parse_egress_policy('rules:\n  - domain: example.com\n')
+
+    def test_empty_or_targetless_rule(self):
+        with self.assertRaises(ValueError):
+            parse_egress_policy('rules:\n  - {}\n')
+        with self.assertRaises(ValueError):
+            parse_egress_policy('rules:\n  - action: allow\n    port: 443\n')
+        with self.assertRaises(ValueError):
+            parse_egress_policy('rules:\n  - action: allow\n    ip: 1.2.3.4\n    cidr: 1.2.3.0/24\n')
+
+    def test_invalid_ip_and_cidr(self):
+        for bad in ('999.999.999.999', 'not-an-ip', '10.0.0.0/33', '2001:db8::/129', '12345'):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    parse_egress_policy(f'rules:\n  - action: deny\n    cidr: "{bad}"\n')
+        # Numeric scalar in YAML (not a string) must also be rejected as IP/CIDR.
+        with self.assertRaises(ValueError):
+            parse_egress_policy('rules:\n  - action: deny\n    ip: 123\n')
+
+    def test_invalid_ports(self):
+        for bad_port in ('0', '70000', '-1', '[443, 0]', '[80, 65536]', '[]', '"443"', 'true'):
+            with self.subTest(bad_port=bad_port):
+                with self.assertRaises(ValueError):
+                    parse_egress_policy(
+                        f'rules:\n  - action: allow\n    domain: example.com\n    port: {bad_port}\n'
+                    )
+
+    def test_invalid_domains(self):
+        for bad_domain in ('""', '"*github.com"', '"foo.*.com"', '"*"', '"https://example.com"', '"a..b.com"', '123'):
+            with self.subTest(bad_domain=bad_domain):
+                with self.assertRaises(ValueError):
+                    parse_egress_policy(
+                        f'rules:\n  - action: allow\n    domain: {bad_domain}\n'
+                    )
+
+    def test_unknown_keys_and_non_mapping_root(self):
+        with self.assertRaises(ValueError):
+            parse_egress_policy('- action: allow\n  domain: example.com\n')
+        with self.assertRaises(ValueError):
+            parse_egress_policy('unknown_key: 1\n')
+        with self.assertRaises(ValueError):
+            parse_egress_policy('rules:\n  - action: allow\n    domain: example.com\n    extra: foo\n')
+
+    def test_malformed_yaml(self):
+        malformed_cases = [
+            'mode: enforce\n\tdefault: deny\n',             # tabs in indentation
+            'rules:\n  - action: allow\n    domain: "unclosed\n',
+            'rules:\n  - action: allow\n    domain: *.github.com\n',  # unquoted *
+            'rules:\n  - action: allow\n    port: [80, 443\n',
+            'rules:\n  - action: allow\n  bad_indent: 1\n',
+            'mode: enforce\nmode: audit\n',                  # duplicate key
+            'rules:\n  - just_a_scalar\n',
+        ]
+        for raw in malformed_cases:
+            with self.subTest(raw=raw):
+                with self.assertRaises(ValueError):
+                    parse_egress_policy(raw)
+
+
+class EvaluationAndAuditTests(unittest.TestCase):
+    def test_first_match_precedence(self):
+        policy = parse_egress_policy("""
+        mode: enforce
+        default: deny
+        rules:
+          - action: deny
+            domain: evil.github.com
+          - action: allow
+            domain: "*.github.com"
+            port: 443
+          - action: allow
+            domain: api.github.com
+            port: 80
+        """)
+        d1 = policy.evaluate(host='evil.github.com', port=443)
+        self.assertIsInstance(d1, PolicyDecision)
+        self.assertFalse(d1.allowed)
+        self.assertEqual(d1.action, 'deny')
+        self.assertTrue(d1.would_block)
+        self.assertFalse(d1.audit_only)
+        self.assertEqual(d1.matched_rule, {'action': 'deny', 'domain': 'evil.github.com'})
+
+        d2 = policy.evaluate(host='api.github.com', port=443)
+        self.assertTrue(d2.allowed)
+        self.assertEqual(d2.matched_rule, {'action': 'allow', 'domain': '*.github.com', 'port': 443})
+
+        # Second rule is port 443 only, so port 80 falls through to third rule.
+        d3 = policy.evaluate(host='api.github.com', port=80)
+        self.assertTrue(d3.allowed)
+        self.assertEqual(d3.matched_rule, {'action': 'allow', 'domain': 'api.github.com', 'port': 80})
+
+    def test_wildcard_matching_boundaries(self):
+        policy = parse_egress_policy("""
+        default: deny
+        rules:
+          - action: allow
+            domain: "*.github.com"
+        """)
+        self.assertTrue(policy.evaluate(host='sub.github.com').allowed)
+        self.assertTrue(policy.evaluate(host='SUB.GITHUB.COM').allowed)
+        self.assertTrue(policy.evaluate(host='a.b.github.com').allowed)
+        self.assertFalse(policy.evaluate(host='evilgithub.com').allowed)
+        self.assertFalse(policy.evaluate(host='github.com').allowed)
+        self.assertFalse(policy.evaluate(host='github.com.evil.org').allowed)
+
+    def test_ip_and_cidr_matching_and_port_filtering(self):
+        policy = parse_egress_policy("""
+        default: deny
+        rules:
+          - action: allow
+            ip: 93.184.216.34
+            port: [80, 443]
+          - action: allow
+            cidr: 198.51.100.0/24
+            port: 443
+          - action: allow
+            cidr: 2001:db8::/32
+        """)
+        self.assertTrue(policy.evaluate(ip='93.184.216.34', port=443).allowed)
+        self.assertTrue(policy.evaluate(ip='93.184.216.34', port=80).allowed)
+        self.assertFalse(policy.evaluate(ip='93.184.216.34', port=22).allowed)
+        # Unknown port does not satisfy a port-restricted allow rule.
+        self.assertFalse(policy.evaluate(ip='93.184.216.34', port=None).allowed)
+
+        self.assertTrue(policy.evaluate(ip='198.51.100.42', port=443).allowed)
+        self.assertFalse(policy.evaluate(ip='198.51.100.42', port=80).allowed)
+        self.assertTrue(policy.evaluate(ip='2001:db8::99', port=8443).allowed)
+
+    def test_dns_cache_resolution(self):
+        policy = parse_egress_policy("""
+        default: deny
+        rules:
+          - action: allow
+            domain: api.openai.com
+            port: 443
+        """)
+        dns_cache = {'104.18.7.192': 'API.OpenAI.com'}
+        allowed = policy.evaluate(ip='104.18.7.192', port=443, dns_cache=dns_cache)
+        self.assertTrue(allowed.allowed)
+        self.assertEqual(allowed.matched_rule, {'action': 'allow', 'domain': 'api.openai.com', 'port': 443})
+
+        # Uncached IP falls back to default deny.
+        blocked = policy.evaluate(ip='104.18.7.193', port=443, dns_cache=dns_cache)
+        self.assertFalse(blocked.allowed)
+        self.assertTrue(blocked.would_block)
+        self.assertIsNone(blocked.matched_rule)
+
+    def test_network_rejected_ranges_remain_unconditionally_protected(self):
+        policy = parse_egress_policy("""
+        mode: audit
+        default: allow
+        rules:
+          - action: allow
+            domain: "*.example.com"
+          - action: allow
+            ip: 169.254.169.254
+        """)
+        for sample_ip in ('169.254.169.254', '10.0.0.1', '127.0.0.1', '172.16.0.5', '192.168.1.1', '100.64.0.1', '::ffff:169.254.169.254'):
+            with self.subTest(ip=sample_ip):
+                decision = policy.evaluate(
+                    ip=sample_ip,
+                    port=80,
+                    dns_cache={sample_ip: 'rebinding.example.com'},
+                )
+                self.assertFalse(decision.allowed)
+                self.assertEqual(decision.action, 'deny')
+                self.assertTrue(decision.would_block)
+                self.assertFalse(decision.audit_only)
+                self.assertIsNone(decision.matched_rule)
+                self.assertIn('protected', decision.reason.lower())
+        self.assertEqual(len(egress_policy.REJECTED_NETWORKS), len(network.REJECTED))
+
+    def test_enforce_vs_audit_mode_behavior(self):
+        rules_yaml = """
+        mode: {mode}
+        default: deny
+        rules:
+          - action: allow
+            domain: api.openai.com
+            port: 443
+          - action: deny
+            domain: blocked.example.com
+        """
+        enforce_policy = parse_egress_policy(rules_yaml.format(mode='enforce'))
+        audit_policy = parse_egress_policy(rules_yaml.format(mode='audit'))
+
+        # Explicit allow behaves identically in both modes.
+        for pol in (enforce_policy, audit_policy):
+            ok = pol.evaluate(host='api.openai.com', port=443)
+            self.assertTrue(ok.allowed)
+            self.assertEqual(ok.action, 'allow')
+            self.assertFalse(ok.would_block)
+            self.assertFalse(ok.audit_only)
+
+        # Explicit deny rule: enforce blocks, audit permits while flagging would_block & audit_only.
+        enf_deny = enforce_policy.evaluate(host='blocked.example.com', port=443)
+        self.assertFalse(enf_deny.allowed)
+        self.assertEqual(enf_deny.action, 'deny')
+        self.assertTrue(enf_deny.would_block)
+        self.assertFalse(enf_deny.audit_only)
+
+        aud_deny = audit_policy.evaluate(host='blocked.example.com', port=443)
+        self.assertTrue(aud_deny.allowed)
+        self.assertEqual(aud_deny.action, 'deny')
+        self.assertTrue(aud_deny.would_block)
+        self.assertTrue(aud_deny.audit_only)
+
+        # Default deny fallback: enforce blocks, audit permits while flagging would_block & audit_only.
+        enf_default = enforce_policy.evaluate(host='other.example.com', port=443)
+        self.assertFalse(enf_default.allowed)
+        self.assertTrue(enf_default.would_block)
+        self.assertFalse(enf_default.audit_only)
+        self.assertIsNone(enf_default.matched_rule)
+
+        aud_default = audit_policy.evaluate(host='other.example.com', port=443)
+        self.assertTrue(aud_default.allowed)
+        self.assertEqual(aud_default.action, 'deny')
+        self.assertTrue(aud_default.would_block)
+        self.assertTrue(aud_default.audit_only)
+        self.assertIsNone(aud_default.matched_rule)
+
+    def test_audit_connections_reports_violations(self):
+        policy = parse_egress_policy("""
+        mode: audit
+        default: deny
+        rules:
+          - action: allow
+            domain: api.openai.com
+            port: 443
+          - action: allow
+            cidr: 198.51.100.0/24
+            port: 443
+        """)
+        dns_cache = {
+            '104.18.7.192': 'api.openai.com',
+            '203.0.113.10': 'evil.example.net',
+        }
+        connections = [
+            {'ip': '104.18.7.192', 'port': 443},
+            {'ip': '198.51.100.25', 'port': 443},
+            {'ip': '203.0.113.10', 'port': 443},
+            {'ip': '93.184.216.34', 'port': 80, 'host': 'example.com'},
+            {'ip': '169.254.169.254', 'port': 80},
+        ]
+        violations = audit_connections(connections, policy, dns_cache=dns_cache)
+        self.assertEqual(len(violations), 3)
+        self.assertEqual([v['ip'] for v in violations], ['203.0.113.10', '93.184.216.34', '169.254.169.254'])
+        self.assertEqual(violations[0]['host'], 'evil.example.net')
+        self.assertTrue(violations[0]['would_block'])
+        self.assertTrue(violations[0]['audit_only'])
+        self.assertEqual(violations[1]['host'], 'example.com')
+        self.assertFalse(violations[2]['allowed'])
+        self.assertFalse(violations[2]['audit_only'])
+
+
+if __name__ == '__main__':
+    unittest.main()
