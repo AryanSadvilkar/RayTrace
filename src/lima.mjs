@@ -19,6 +19,9 @@ import { paths } from './paths.mjs';
 import { portInUse } from './proxy-process.mjs';
 
 export const LIMA_VERSION = '2.2.1';
+export const WINDOWS_DOCS_PATH = 'docs/windows.md';
+export const WINDOWS_DOCS_URL = 'https://github.com/RayTrace-Inc/RayTrace/blob/main/docs/windows.md';
+const WINDOWS_DOCS_REF = `${WINDOWS_DOCS_PATH} (${WINDOWS_DOCS_URL})`;
 // Lima's release archives for each host, and their SHA-256 from the release's SHA256SUMS.
 const RELEASES = {
   'darwin-arm64': ['Darwin-arm64', '9e9eacce88f37e185c346bad73aa6136f738d8cdf8c3bb23cd42b071824bc66e'],
@@ -50,7 +53,188 @@ export function findLima() {
   return own ? { binary: null, old: own.join('.') } : null;
 }
 
-export const canDownload = () => Boolean(RELEASES[`${process.platform}-${process.arch}`]);
+export const canDownload = (platform = process.platform, arch = process.arch) => Boolean(RELEASES[`${platform}-${arch}`]);
+
+const NO_DISTROS_RE = /no installed distributions/i;
+const WSL_UNAVAILABLE_RE = /not enabled|virtual machine platform|wsl ?2 is not supported|requires an update to its kernel|wsl ?2.*(?:not supported|unavailable|requires)|0x8007019e|0x80370102|wsl is not installed|windows subsystem for linux is not installed/i;
+const INTERNAL_DISTRO_RE = /^docker-desktop(?:-data)?$/i;
+const defaultRunWsl = (args) => spawnSync('wsl.exe', args, { stdio: ['ignore', 'pipe', 'pipe'] });
+
+/** Decodes wsl.exe output from UTF-16LE (with or without BOM/NUL bytes) or UTF-8 into normalized LF text. */
+export function decodeWslOutput(output) {
+  if (output == null) return '';
+  let text;
+  if (Buffer.isBuffer(output) || output instanceof Uint8Array) {
+    const buf = Buffer.isBuffer(output) ? output : Buffer.from(output);
+    if (buf.length === 0) return '';
+    if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) {
+      text = buf.subarray(2).toString('utf16le');
+    } else if (buf.includes(0)) {
+      text = buf.toString('utf16le');
+    } else {
+      text = buf.toString('utf8');
+    }
+  } else {
+    text = String(output);
+  }
+  return text.replace(/\uFEFF/g, '').replace(/\0/g, '').replace(/\r\n?/g, '\n');
+}
+
+/** Parses `wsl.exe -l -v` output into `{ name, default, state, version }` entries. */
+export function parseWslListVerbose(output) {
+  const text = decodeWslOutput(output);
+  const distros = [];
+  for (const rawLine of text.split('\n')) {
+    const line = rawLine.trimEnd();
+    if (!line.trim()) continue;
+    if (/^\s*NAME\s+STATE\s+VERSION\s*$/i.test(line)) continue;
+    const match = /^\s*(\*)?\s*(.+?)\s{2,}(\S+)\s+([12])\s*$/.exec(line)
+      || /^\s*(\*)?\s*(\S+)\s+(Running|Stopped|Installing|Converting|Uninstalling)\s+([12])\s*$/i.exec(line);
+    if (!match) continue;
+    distros.push({
+      name: match[2].trim(),
+      default: Boolean(match[1]),
+      state: match[3],
+      version: Number(match[4]),
+    });
+  }
+  return distros;
+}
+
+/**
+ * Classifies Windows WSL2 readiness into 3 states using `wsl.exe --status` and `wsl.exe -l -v`:
+ * - `unavailable` (State A): WSL2 not installed/enabled or WSL1-only -> `wsl --install` + reboot.
+ * - `no_distro` (State B): WSL2 installed with no distributions -> `wsl --install -d Ubuntu`.
+ * - `ready` (State C): WSL2 + usable distribution -> run RayTrace inside WSL2.
+ */
+export function detectWsl2({ runWsl = defaultRunWsl } = {}) {
+  const stateA = (summary) => ({
+    state: 'unavailable',
+    code: 'A',
+    wslInstalled: false,
+    wsl2Supported: false,
+    defaultVersion: null,
+    distros: [],
+    distro: null,
+    distroState: null,
+    summary,
+    nextStep: `Run \`wsl --install\` from an Administrator PowerShell, then reboot. See ${WINDOWS_DOCS_REF}.`,
+  });
+
+  const stateB = ({ defaultVersion = 2, distros = [] } = {}) => ({
+    state: 'no_distro',
+    code: 'B',
+    wslInstalled: true,
+    wsl2Supported: true,
+    defaultVersion,
+    distros,
+    distro: null,
+    distroState: null,
+    summary: 'WSL2 is installed, but no Linux distribution is installed',
+    nextStep: `Run \`wsl --install -d Ubuntu\` from PowerShell (then open Ubuntu once to finish setup). See ${WINDOWS_DOCS_REF}.`,
+  });
+
+  let statusRes;
+  try {
+    statusRes = runWsl(['--status']);
+  } catch (error) {
+    return stateA(`WSL2 is unavailable (${error.message})`);
+  }
+  if (!statusRes || statusRes.error) {
+    const reason = statusRes?.error?.code === 'ENOENT'
+      ? 'wsl.exe was not found'
+      : (statusRes?.error?.message || 'wsl.exe could not run');
+    return stateA(`WSL2 is not installed (${reason})`);
+  }
+
+  const statusOut = decodeWslOutput(statusRes.stdout);
+  const statusErr = decodeWslOutput(statusRes.stderr);
+  const statusText = [statusOut, statusErr].filter(Boolean).join('\n').trim();
+  const versionMatch = /Default\s+Version:\s*(\d+)/i.exec(statusText);
+  const defaultVersion = versionMatch ? Number(versionMatch[1]) : null;
+
+  if (WSL_UNAVAILABLE_RE.test(statusText)) {
+    return stateA('WSL2 is not installed or Virtual Machine Platform is disabled');
+  }
+  if (statusRes.status !== 0 && !NO_DISTROS_RE.test(statusText)) {
+    return stateA(statusText
+      ? `WSL2 is not available (${statusText.split('\n')[0]})`
+      : `WSL2 is not installed (wsl.exe --status exited ${statusRes.status})`);
+  }
+
+  let listRes;
+  try {
+    listRes = runWsl(['-l', '-v']);
+  } catch (error) {
+    return stateA(`WSL2 is unavailable (${error.message})`);
+  }
+  if (!listRes || listRes.error) {
+    return stateA(`WSL2 is not available (${listRes?.error?.message || 'wsl.exe -l -v failed'})`);
+  }
+
+  const listOut = decodeWslOutput(listRes.stdout);
+  const listErr = decodeWslOutput(listRes.stderr);
+  const listText = [listOut, listErr].filter(Boolean).join('\n').trim();
+  if (WSL_UNAVAILABLE_RE.test(listText)) {
+    return stateA('WSL2 is not installed or Virtual Machine Platform is disabled');
+  }
+
+  const distros = parseWslListVerbose(listOut);
+  const usableWsl2 = distros.filter((d) => d.version === 2 && !INTERNAL_DISTRO_RE.test(d.name));
+  const usableWsl1 = distros.filter((d) => d.version === 1 && !INTERNAL_DISTRO_RE.test(d.name));
+
+  if (usableWsl2.length > 0) {
+    const chosen = usableWsl2.find((d) => d.default) ?? usableWsl2[0];
+    const distroArg = /\s/.test(chosen.name) ? `"${chosen.name}"` : chosen.name;
+    return {
+      state: 'ready',
+      code: 'C',
+      wslInstalled: true,
+      wsl2Supported: true,
+      defaultVersion,
+      distros,
+      distro: chosen.name,
+      distroState: chosen.state,
+      summary: `WSL2 is ready (${chosen.name}, ${chosen.state})`,
+      nextStep: `To create local sandboxes, run RayTrace inside WSL2: open \`wsl -d ${distroArg}\` and run \`raytrace sandbox create --local\` inside your WSL2 repository. See ${WINDOWS_DOCS_REF}.`,
+    };
+  }
+
+  if (usableWsl1.length > 0) {
+    return {
+      ...stateA(`only WSL1 distributions are installed (${usableWsl1.map((d) => d.name).join(', ')}); WSL2 is required`),
+      wslInstalled: true,
+      defaultVersion,
+      distros,
+    };
+  }
+
+  if (defaultVersion === 1 && !/kernel\s+version/i.test(statusText)) {
+    return {
+      ...stateA('WSL is configured for WSL1 only (Default Version: 1); WSL2 is required'),
+      wslInstalled: true,
+      defaultVersion,
+      distros,
+    };
+  }
+
+  if (listRes.status !== 0 && !NO_DISTROS_RE.test(listText)) {
+    return stateA(listText
+      ? `WSL2 is not available (${listText.split('\n')[0]})`
+      : `WSL2 is not available (wsl.exe -l -v exited ${listRes.status})`);
+  }
+
+  return stateB({ defaultVersion, distros });
+}
+
+/** Formats the early refusal error for `raytrace sandbox create --local` on native Windows. */
+export function formatWindowsLocalSandboxError(wsl) {
+  return [
+    'Local sandboxes (`raytrace sandbox create --local`) do not run on native Windows because RayTrace does not download Lima there.',
+    `Status: ${wsl.summary}.`,
+    `Next step: ${wsl.nextStep}`,
+  ].join('\n');
+}
 
 /** Lima's release for this machine, downloaded, checked and unpacked into ~/.raytrace/lima. */
 export async function downloadLima(say) {
@@ -102,23 +286,37 @@ export function sandboxReach(rules) {
   return lines.filter((line) => line.includes('-j ACCEPT') && !line.includes('--dport 8799')).map((line) => line.match(/--dport (\d+)/)?.[1] ?? 'every local port');
 }
 
-export async function checks({ vmRunning = false, runInVm = null } = {}) {
+export async function checks({ vmRunning = false, runInVm = null, platform = process.platform, runWsl } = {}) {
   const rows = [];
   const row = (ok, label, detail, fix) => rows.push({ ok, label, detail, fix });
-  const platform = process.platform;
 
-  if (platform === 'win32') row(null, 'platform', 'Windows: local sandboxes are experimental here (Lima on Windows is); the workable paths are WSL2 and cloud sandboxes: https://github.com/Godcreatebugs/raytrace-cli/blob/main/docs/windows.md');
-  else if (platform !== 'darwin' && platform !== 'linux') row(false, 'platform', `${platform} is not supported for local sandboxes`);
+  if (platform === 'win32') {
+    const wsl = detectWsl2({ runWsl });
+    row(null, 'platform', `Windows: native local sandboxes are not supported (Lima has no native Windows build); use WSL2 or cloud sandboxes — see ${WINDOWS_DOCS_REF}`);
+    row(false, 'lima', 'not available on native Windows (RayTrace does not download Lima there)',
+      `Use WSL2 or a cloud sandbox instead. See ${WINDOWS_DOCS_REF}.`);
+    if (wsl.state === 'ready') {
+      row(true, 'wsl2', `${wsl.summary} — ${wsl.nextStep}`);
+    } else {
+      row(false, 'wsl2', wsl.summary, wsl.nextStep);
+    }
+    if (!vmRunning && await portInUse(VIEWER_PORT)) {
+      row(false, 'port 8798', 'in use; the evidence viewer needs it', 'stop what holds it (another Lima VM? limactl list)');
+    }
+    const gib = totalmem() / 1024 ** 3;
+    if (gib < 8) row(null, 'memory', `${gib.toFixed(0)} GiB; the VM takes 4 GiB while it runs`);
+    return rows;
+  }
+
+  if (platform !== 'darwin' && platform !== 'linux') row(false, 'platform', `${platform} is not supported for local sandboxes`);
 
   const lima = findLima();
   if (lima?.binary) row(true, 'lima', `${lima.version} (${lima.source === 'managed' ? `downloaded by RayTrace, ${MANAGED}` : 'installed'})`);
-  else if (canDownload()) {
+  else if (canDownload(platform)) {
     row(null, 'lima', `${lima?.old ? `${lima.old} is older than ${MINIMUM.join('.')}` : 'not installed'}; RayTrace downloads Lima ${LIMA_VERSION} on the first \`raytrace sandbox create --local\``);
   } else {
     row(false, 'lima', lima?.old ? `${lima.old} is older than ${MINIMUM.join('.')}` : 'not installed',
-      platform === 'win32'
-        ? 'Lima has no native Windows build and RayTrace does not download it there; use WSL2 or a cloud sandbox: https://github.com/Godcreatebugs/raytrace-cli/blob/main/docs/windows.md'
-        : 'install Lima: https://lima-vm.io/docs/installation/');
+      'install Lima: https://lima-vm.io/docs/installation/');
   }
 
   if (platform === 'darwin') {

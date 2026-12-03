@@ -27,7 +27,7 @@ English | [中文](README.zh-CN.md)
   <a href="docs/mcp.md">MCP</a> ·
   <a href="CONTRIBUTING.md">Contributing</a> ·
   <a href="https://discord.gg/k7VWV5Gac9">Discord</a> ·
-  <a href="https://github.com/Godcreatebugs/raytrace-cli/issues">Report an issue</a>
+  <a href="https://github.com/RayTrace-Inc/RayTrace/issues">Report an issue</a>
 </p>
 
 <p align="center">
@@ -36,7 +36,7 @@ English | [中文](README.zh-CN.md)
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="MIT license" /></a>
   <a href="https://www.raytracer.si/"><img src="https://img.shields.io/badge/website-raytracer.si-111315?style=flat-square" alt="raytracer.si" /></a>
   <a href="https://discord.gg/k7VWV5Gac9"><img src="https://img.shields.io/badge/Discord-join-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Discord" /></a>
-  <a href="https://glama.ai/mcp/servers/Godcreatebugs/raytrace-cli"><img src="https://glama.ai/mcp/servers/Godcreatebugs/raytrace-cli/badges/score.svg" alt="Godcreatebugs/raytrace-cli MCP server" /></a>
+  <a href="https://glama.ai/mcp/servers/RayTrace-Inc/RayTrace"><img src="https://glama.ai/mcp/servers/RayTrace-Inc/RayTrace/badges/score.svg" alt="RayTrace-Inc/RayTrace MCP server" /></a>
 </p>
 
 ## Why sandboxing matters
@@ -222,11 +222,11 @@ where it connected.
 | **Initial scan** | When a project goes into a sandbox, every file is rated from 1 to 5 for how risky it is to change, with the reason. You can move any file up or down, choose which files to be alerted about, and **restrict** files so the agent can't change them at all. **Alerts** lists what the agent did to those files: changes, refused edits, reads, and commands that named them. |
 | **Sandboxes** | Every sandbox, grouped by the machine it runs on, with what was asked in each. Destroyed sandboxes stay listed, because their evidence outlives them. |
 
-![Sandbox evidence: each process the sandbox saw run, with its exit code, duration and severity, and a plain-English description](https://raw.githubusercontent.com/Godcreatebugs/raytrace-cli/main/docs/images/sandbox-evidence.jpg)
+![Sandbox evidence: each process the sandbox saw run, with its exit code, duration and severity, and a plain-English description](https://raw.githubusercontent.com/RayTrace-Inc/RayTrace/main/docs/images/sandbox-evidence.jpg)
 
-![The Playground: pick a step, change the message, files, check command or model, and run forks](https://raw.githubusercontent.com/Godcreatebugs/raytrace-cli/main/docs/images/playground.jpg)
+![The Playground: pick a step, change the message, files, check command or model, and run forks](https://raw.githubusercontent.com/RayTrace-Inc/RayTrace/main/docs/images/playground.jpg)
 
-![Chain of thought: a recap of the run, the likely reason for each step with its share, and what is worth checking](https://raw.githubusercontent.com/Godcreatebugs/raytrace-cli/main/docs/images/chain-of-thought.jpg)
+![Chain of thought: a recap of the run, the likely reason for each step with its share, and what is worth checking](https://raw.githubusercontent.com/RayTrace-Inc/RayTrace/main/docs/images/chain-of-thought.jpg)
 
 Chain of thought's probabilities, command severity ratings, and the
 plain-English explanations of what each command did, need models you configure
@@ -299,7 +299,7 @@ trace, are in [skills/](skills/README.md).
 
 The project is MIT licensed. Useful places to help right now:
 
-- Windows is experimental (Lima isn't downloaded there yet)
+- Windows local sandboxes (native Windows doesn't download Lima; see [docs/windows.md](docs/windows.md) for the WSL2 path)
 - Codex prompts don't appear on the Prompts page yet (commands and file/network
   evidence already do)
 - First-run setup of the local VM, and docs for new contributors
@@ -311,7 +311,7 @@ get the chance to join the team as remote, paid interns. See the
 and the [rules](https://github.com/RayTrace-Inc/RayTrace/discussions/186).
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for how to set up a checkout, run the
-tests, and open a pull request. [Issues](https://github.com/Godcreatebugs/raytrace-cli/issues)
+tests, and open a pull request. [Issues](https://github.com/RayTrace-Inc/RayTrace/issues)
 are the place to start — look for `good first issue` and `help wanted`.
 
 ## Limitations
@@ -362,7 +362,7 @@ proposals), `RAYTACE_SUMMARY_MODEL` (summaries), or `RAYTACE_TYPESAFE_MODEL`
 
 Other known limits:
 
-- **Windows** is experimental; RayTrace doesn't download Lima there.
+- **Windows** is experimental; native Windows doesn't download Lima, so local sandboxes require [WSL2](docs/windows.md) (or use cloud sandboxes).
 - In local sandboxes, **Codex** prompts don't reach the Prompts page yet.
   Commands, file changes and network connections are already recorded.
 
@@ -383,6 +383,7 @@ Other known limits:
 ## Command reference, troubleshooting, uninstall
 
 - [Command reference](docs/commands.md)
+- [Windows & WSL2 guide](docs/windows.md)
 - [Troubleshooting and uninstall](docs/troubleshooting.md)
 - [Set up in your editor (MCP)](docs/mcp.md)
 - [Dashboard](docs/dashboard.md)

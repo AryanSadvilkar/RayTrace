@@ -13,14 +13,15 @@ Questions or want to pick up more issues? Join us on Discord: https://discord.gg
 - **Node.js 22.16 or newer** (`node --version`) and npm
 - **Git**
 - For trying a **local sandbox** from your checkout: macOS 13.5 or later, or
-  Linux with Lima, QEMU, and access to `/dev/kvm`. Windows is experimental;
-  RayTrace doesn't download Lima there. `raytrace doctor` (or
-  `node bin/raytrace.mjs doctor`) checks what's missing.
+  Linux with Lima, QEMU, and access to `/dev/kvm`. On Windows, RayTrace does not
+  download Lima natively — use [WSL2](docs/windows.md) for local sandboxes or
+  cloud sandboxes. `raytrace doctor` (or `node bin/raytrace.mjs doctor`) checks
+  what's missing.
 
 ## Set up
 
 ```sh
-git clone https://github.com/Godcreatebugs/raytrace-cli.git
+git clone https://github.com/RayTrace-Inc/RayTrace.git
 cd raytrace-cli
 npm install
 npm run build                     # dashboard -> dist/dashboard
@@ -115,9 +116,10 @@ settings in [`.github/leaderboard.json`](.github/leaderboard.json)).
 These are real gaps, already named in the README. If an issue for the one you
 want isn't open yet, open one first and say you'd like to take it.
 
-- **Windows.** Local sandboxes are experimental; Lima isn't downloaded on
-  Windows. Honest docs and collected failure reports would help, and so would
-  making first-run work there.
+- **Windows.** Local sandboxes are experimental on Windows; RayTrace does not
+  download Lima on native Windows (see [docs/windows.md](docs/windows.md) for
+  WSL2 setup). Honest docs and collected failure reports would help, and so
+  would making WSL2 onboarding smoother.
 - **Codex prompts.** In local sandboxes, Codex's prompts don't reach the
   dashboard's Prompts page yet. Commands, file changes and network connections
   are already recorded.
@@ -127,7 +129,7 @@ want isn't open yet, open one first and say you'd like to take it.
 - **Docs.** A short demo GIF for the README, and anything in `docs/` that is
   unclear after you try the product yourself.
 
-Look at [Issues](https://github.com/Godcreatebugs/raytrace-cli/issues) for
+Look at [Issues](https://github.com/RayTrace-Inc/RayTrace/issues) for
 `good first issue` and `help wanted`. If you want to do something that isn't
 listed, open an issue before a large pull request.
 
@@ -188,7 +190,7 @@ publishing refuses a run started by a pull request event.
 tag against `package.json`, runs typechecking and tests, builds the dashboard
 through `prepack`, and publishes to npm. It uses the `npm` GitHub environment
 and npm trusted publishing (OIDC), with no npm token secret. The package's
-`repository.url` must match `Godcreatebugs/raytrace-cli` for provenance.
+`repository.url` must match `RayTrace-Inc/RayTrace` for provenance.
 
 The npm trusted publisher must specify owner `Godcreatebugs`, repository
 `raytrace-cli`, workflow `npm-publish.yml`, environment `npm`, and allow

@@ -20,7 +20,7 @@ import { portInUse, runningPid, start as startProxy, stop as stopProxy } from '.
 import { portOf, readConfig } from './config.mjs';
 import { ensureToken } from '../proxy/local-token.mjs';
 import { viewerTokenFor } from '../proxy/request-policy.mjs';
-import { LIMA_VERSION, canDownload, checks, downloadLima, findLima } from './lima.mjs';
+import { LIMA_VERSION, canDownload, checks, detectWsl2, downloadLima, findLima, formatWindowsLocalSandboxError } from './lima.mjs';
 import { maybeStarPrompt } from './star.mjs';
 
 const say = (line = '') => console.log(line);
@@ -173,14 +173,21 @@ async function ensureBridge() {
   }
 }
 
+/** Fails fast on native Windows with the detected WSL2 next step before any Lima lookup or download. */
+export function assertLocalSupported({ platform = process.platform, runWsl } = {}) {
+  if (platform !== 'win32') return;
+  throw new Error(formatWindowsLocalSandboxError(detectWsl2({ runWsl })));
+}
+
 /**
  * Before anything is packed or started: what this machine lacks for a local
  * sandbox, each with its fix, and Lima downloaded if the user agrees.
  */
-export async function preflight(flags, { confirm, interactive }) {
+export async function preflight(flags, { confirm, interactive, platform = process.platform, runWsl } = {}) {
+  assertLocalSupported({ platform, runWsl });
   let vmRunning = false;
   try { vmRunning = Boolean(findLima()?.binary) && vmStatus() === 'Running'; } catch { /* reported below */ }
-  const rows = await checks({ vmRunning });
+  const rows = await checks({ vmRunning, platform, runWsl });
   for (const { ok, label, detail } of rows) if (ok === null && label !== 'lima') say(`Note (${label}): ${detail}`);
   const failed = rows.filter((row) => row.ok === false);
   if (failed.length) {
@@ -222,7 +229,8 @@ export function sandboxName(flags, root) {
   return name;
 }
 
-export async function create(name, { root, files, skipped, total, archive }) {
+export async function create(name, { root, files, skipped, total, archive }, options = {}) {
+  assertLocalSupported(options);
   ensureVm();
   const id = `rtp-${randomBytes(16).toString('hex')}`;
   const token = randomBytes(32).toString('base64url');
@@ -258,7 +266,10 @@ export async function branch(parentRef, {
   inheritEnv = true,
   inheritAuth = false,
   parentTurnId = null,
+  platform = process.platform,
+  runWsl,
 } = {}) {
+  assertLocalSupported({ platform, runWsl });
   const parentId = pickId(parentRef);
   const boxes = registry();
   const parent = boxes[parentId];

@@ -422,7 +422,7 @@ export async function repos(id, flags = {}) {
 
 const GIT_INHERIT_MODES = ['none', 'read', 'write'];
 
-async function createFromParent(parentRef, flags = {}) {
+async function createFromParent(parentRef, flags = {}, options = {}) {
   const isLocalBranch = Boolean(flags.local || local.isLocal(parentRef));
   const scopes = parseInheritScopes({ inherit: flags.inherit, empty: Boolean(flags.empty), local: isLocalBranch });
   const model = modelFields(flags, { branch: true });
@@ -439,13 +439,15 @@ async function createFromParent(parentRef, flags = {}) {
     if (flags.size) {
       throw new UsageError('--size applies to cloud sandboxes only.');
     }
-    await local.preflight(flags, { confirm, interactive });
+    local.assertLocalSupported(options);
+    await local.preflight(flags, { confirm, interactive, ...options });
     return local.branch(parentRef, {
       name: flags.name || null,
       inheritWorkspace: scopes.workspace,
       inheritEnv: scopes.env,
       inheritAuth: scopes.auth,
       parentTurnId: flags['parent-turn'] || null,
+      ...options,
     });
   }
   const targetId = checkId(parentRef);
@@ -520,7 +522,7 @@ export async function envProfile(id, profileRef, flags = {}) {
   say(`Env profile on ${targetId}: ${prof.name} (${prof.id}) · keys: ${(prof.keys || []).join(', ') || '(empty)'}`);
 }
 
-export async function create(flags) {
+export async function create(flags, options = {}) {
   if (flags.from && flags['from-master']) {
     throw new UsageError('Pick one: --from <parent-id> or --from-master <master>.');
   }
@@ -528,7 +530,7 @@ export async function create(flags) {
     throw new UsageError('--inherit, --inherit-git, and --parent-turn require --from <parent-id>.');
   }
   if (flags.from) {
-    return createFromParent(flags.from, flags);
+    return createFromParent(flags.from, flags, options);
   }
   const masterRef = flags['from-master'] || null;
   if (flags.repo && !flags.connect) throw new Error('--repo names the GitHub repository to connect to: use it with --connect.');
@@ -539,6 +541,7 @@ export async function create(flags) {
   if (flags.local && Object.keys(model).length) {
     throw new UsageError('RayTrace models run in cloud sandboxes only: omit --model, --model-policy and --max-model-spend with --local.');
   }
+  if (flags.local) local.assertLocalSupported(options);
   const root = flags.empty ? null : repoRoot();
   if (!root && !masterRef) throw new Error('Run this from inside a Git repository (or pass --from-master <name> to start with an empty workspace).');
   const name = flags.name || (root ? basename(root) : `${masterRef}-sandbox`);
@@ -555,10 +558,10 @@ export async function create(flags) {
   const requestedSize = flags.local ? null : validateSize(flags.size);
   // What the machine lacks is said before the project is read, and Lima fetched if agreed.
   const localName = flags.local ? local.sandboxName(flags, root) : null;
-  if (flags.local) await local.preflight(flags, { confirm, interactive });
+  if (flags.local) await local.preflight(flags, { confirm, interactive, ...options });
   const project = root ? listProject(root) : null;
   // The same files, packed the same way, as a cloud sandbox gets: only the copy stays here.
-  if (flags.local) return local.create(localName, { root, ...project, archive: await pack(root, project.files) });
+  if (flags.local) return local.create(localName, { root, ...project, archive: await pack(root, project.files) }, options);
 
   // A local sandbox never uses the beta grant.
   const { plan, beta } = await creditPlan();

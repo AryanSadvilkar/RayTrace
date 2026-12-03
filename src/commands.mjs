@@ -159,7 +159,7 @@ export async function keyCommand(which, flags) {
 
 // ------------------------------------------------------------------ doctor
 
-export async function doctor() {
+export async function doctor({ platform = process.platform, runWsl } = {}) {
   let problems = 0;
   const line = (ok, label, detail) => { if (ok === false) problems += 1; say(`${ok === false ? '✗' : ok === null ? '·' : '✓'} ${label.padEnd(22)} ${detail}`); };
   let config;
@@ -230,11 +230,13 @@ export async function doctor() {
     const { checks } = await import('./lima.mjs');
     const { vmStatus, inVm } = await import('./local-sandbox.mjs');
     let vm = null;
-    try { vm = vmStatus(); } catch { /* no Lima yet */ }
-    const rows = await checks({ vmRunning: vm === 'Running', runInVm: inVm });
+    if (platform !== 'win32') {
+      try { vm = vmStatus(); } catch { /* no Lima yet */ }
+    }
+    const rows = await checks({ vmRunning: vm === 'Running', runInVm: inVm, platform, runWsl });
     for (const { ok, label, detail, fix } of rows) say(`${ok === false ? '✗' : ok === null ? '·' : '✓'} ${label.padEnd(22)} ${detail}${fix ? `\n  ${''.padEnd(22)} fix: ${fix}` : ''}`);
     if (vm) say(`· ${'vm'.padEnd(22)} raytrace: ${vm.toLowerCase()}`);
-    else if (rows.every((row) => row.ok !== false)) say(`· ${'vm'.padEnd(22)} not created yet; the first local sandbox makes it`);
+    else if (platform !== 'win32' && rows.every((row) => row.ok !== false)) say(`· ${'vm'.padEnd(22)} not created yet; the first local sandbox makes it`);
   } catch (err) {
     say(`· ${'vm checks'.padEnd(22)} skipped (${err.message})`);
   }
