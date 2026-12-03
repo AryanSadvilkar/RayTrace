@@ -49,12 +49,40 @@ export function workerCommand(action, id, extraArgs = []) {
   return [limactl(), ['shell', '--workdir', '/', VM, 'sudo', 'python3', '/opt/raytace/projects.py', ...args]];
 }
 
+/** Creates an AbortError matching Web/Node AbortSignal semantics. */
+function abortError(signal) {
+  const reason = signal?.reason;
+  if (reason instanceof Error && reason.name === 'AbortError') return reason;
+  const err = new Error(typeof reason === 'string' && reason ? reason : 'The operation was aborted.');
+  err.name = 'AbortError';
+  return err;
+}
+
+/** Abortable delay that clears its timer and listener cleanly on abort or completion. */
+function sleep(ms, signal) {
+  if (signal?.aborted) return Promise.reject(abortError(signal));
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(abortError(signal));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 /** Runs one projects.py action in the VM with a JSON stdin; resolves with its
  * exit code and output. `onLine` sees stdout line by line as it arrives. */
 export function vmAction(action, id, input, { onLine = null, signal = null, extraArgs = [] } = {}) {
+  if (signal?.aborted) return Promise.reject(abortError(signal));
   return new Promise((resolve, reject) => {
     const child = spawn(...workerCommand(action, id, extraArgs), { stdio: ['pipe', 'pipe', 'pipe'] });
     let stdout = ''; let stderr = ''; let pending = '';
+    const onAbort = () => child.kill('SIGTERM');
+    const cleanup = () => signal?.removeEventListener('abort', onAbort);
     child.stdout.on('data', (chunk) => {
       const text = chunk.toString();
       if (!onLine) { stdout += text; return; }
@@ -63,16 +91,16 @@ export function vmAction(action, id, input, { onLine = null, signal = null, extr
       for (const line of lines) if (line.trim()) onLine(line);
     });
     child.stderr.on('data', (chunk) => { stderr = (stderr + chunk.toString()).slice(-4000); });
-    child.on('error', reject);
-    child.on('close', (code) => { if (onLine && pending.trim()) onLine(pending); resolve({ code, stdout, stderr }); });
-    signal?.addEventListener('abort', () => child.kill('SIGTERM'), { once: true });
+    child.on('error', (error) => { cleanup(); reject(error); });
+    child.on('close', (code) => { cleanup(); if (onLine && pending.trim()) onLine(pending); resolve({ code, stdout, stderr }); });
+    signal?.addEventListener('abort', onAbort, { once: true });
     child.stdin.on('error', () => {});
     child.stdin.end(input == null ? '' : JSON.stringify(input));
   });
 }
 
-async function vmJson(action, id, input, options = {}) {
-  const { code, stdout, stderr } = await vmAction(action, id, input, options);
+async function vmJson(action, id, input, options = {}, runAction = vmAction) {
+  const { code, stdout, stderr } = await runAction(action, id, input, options);
   if (code !== 0) throw new Error(`${action} failed: ${(stderr.trim().split('\n').at(-1) || `exit ${code}`).slice(0, 300)}`);
   return JSON.parse(stdout.trim().split('\n').at(-1) || '{}');
 }
@@ -126,13 +154,21 @@ export function applyRunEvent(job, event) {
  * `maxRepeat` and `maxMinutes`, and `orphans: false` (other organisations'
  * forks on the host are not this one's to report). */
 export function startPlayground({ db, transcriptsDir, hookSource, log = console.log, records = null, ownsSandbox = null, exclusive = null,
-  maxRepeat = MAX_REPEAT, maxMinutes = 30, orphans = true }) {
+  maxRepeat = MAX_REPEAT, maxMinutes = 30, minMinutes = 1, orphans = true, settleMs = 3000, runAction = vmAction }) {
   const forks = new Map((records ?? db.loadExperiments(500)).filter((job) => job.kind === 'fork').map((job) => [job.id, job]));
   const controllers = new Map();
+  const activeRuns = new Map();
+  const removed = new Set();
   // Forks of a batch waiting their turn, with what they are run from. Only
   // in memory: a restart interrupts them (recover), like a running one.
   const queue = [];
+  const runJson = (action, id, input, options = {}) => vmJson(action, id, input, options, runAction);
   const save = (job) => { job.updated_at = new Date().toISOString(); db.saveExperiment(job); };
+  const markCancelled = (job) => {
+    job.status = 'cancelled';
+    job.error = null;
+    if (job.check) job.check.status = 'skipped';
+  };
 
   /** Which sandboxed session a recorded step belongs to, cut at that step. */
   async function locate(exchangeId, results) {
@@ -180,7 +216,7 @@ export function startPlayground({ db, transcriptsDir, hookSource, log = console.
   /** Read-only snapshot views (projects.py snapshot): list | show | diff. */
   function snapshot(project, request) {
     if (!PROJECT_ID.test(project)) return Promise.reject(new Error('Invalid project sandbox.'));
-    return vmJson('snapshot', project, request);
+    return runJson('snapshot', project, request);
   }
 
   async function create(config) {
@@ -210,7 +246,7 @@ export function startPlayground({ db, transcriptsDir, hookSource, log = console.
     const snapshots = await db.snapshotsForAgentSession({ sessionId: found.sandbox, agentSessionId: found.session });
     const start = snapshotBefore(snapshots, found);
     if (!start) throw new Error('No snapshot of the project before this step: the run was recorded before snapshots existed.');
-    const minutes = Math.min(maxMinutes, Math.max(1, Number(config.minutes) || DEFAULT_MINUTES));
+    const minutes = Math.min(maxMinutes, Math.max(minMinutes, Number(config.minutes) || DEFAULT_MINUTES));
     const model = typeof config.model === 'string' && config.model ? config.model : found.model;
     const unchanged = !Object.keys(results).length && !Object.keys(files).length && !exclude.length && !message && model === found.model;
     const created_at = new Date().toISOString();
@@ -267,14 +303,28 @@ export function startPlayground({ db, transcriptsDir, hookSource, log = console.
     const controller = new AbortController();
     controllers.set(job.id, controller);
     // On a shared host the fork waits its turn; one deleted meanwhile never starts.
-    const start = () => (controller.signal.aborted ? undefined : run(job, input, controller));
-    void Promise.resolve(exclusive ? exclusive(start) : start()).catch(() => {}).finally(() => { controllers.delete(job.id); next(); });
+    const start = () => {
+      if (controller.signal.aborted || removed.has(job.id)) {
+        markCancelled(job);
+        save(job);
+        return undefined;
+      }
+      return run(job, input, controller);
+    };
+    const active = Promise.resolve(exclusive ? exclusive(start) : start())
+      .catch(() => {})
+      .finally(() => {
+        controllers.delete(job.id);
+        activeRuns.delete(job.id);
+        next();
+      });
+    activeRuns.set(job.id, active);
   }
 
   async function run(job, { transcript, files, exclude }, controller) {
     const deadline = setTimeout(() => { job.timed_out = true; controller.abort(); }, job.minutes * 60_000);
     try {
-      await vmJson('branch', job.id, {
+      await runJson('branch', job.id, {
         parent: job.parent,
         workspace_mode: 'snapshot',
         inherit_env: true,
@@ -287,12 +337,13 @@ export function startPlayground({ db, transcriptsDir, hookSource, log = console.
         delete: exclude,
         hook: hookSource(),
         start: true,
-      });
+      }, { signal: controller.signal });
+      if (removed.has(job.id) || controller.signal.aborted) throw abortError(controller.signal);
       job.status = 'running'; save(job);
       log(`[raytace][playground] ${job.id.slice(0, 12)} forked ${job.parent.slice(0, 12)} at snapshot ${job.start_snapshot.slice(0, 8)}; running ${job.model}`);
       let lastSave = 0;
       const runTimeout = Math.min(1800, Math.max(60, Math.round(job.minutes * 60)));
-      const { code, stderr } = await vmAction('exec', job.id, {
+      const { code, stderr } = await runAction('exec', job.id, {
         argv: ['claude', '-p', '--resume', job.session, '--model', job.model,
           '--dangerously-skip-permissions', '--output-format', 'stream-json', '--verbose', job.prompt],
         cwd: '/workspace',
@@ -301,59 +352,80 @@ export function startPlayground({ db, transcriptsDir, hookSource, log = console.
       }, {
         signal: controller.signal,
         onLine: (line) => {
+          if (removed.has(job.id)) return;
           try { applyRunEvent(job, JSON.parse(line)); } catch { return; }
           if (Date.now() - lastSave > 1500) { lastSave = Date.now(); save(job); }
         },
       });
       clearTimeout(deadline);
+      if (removed.has(job.id)) throw abortError(controller.signal);
       if (code !== 0 && !job.result) job.error = job.timed_out ? `Stopped after ${job.minutes} minutes.` : (stderr.trim().split('\n').at(-1) || `Claude Code exited with ${code}`).slice(0, 300);
+      // Claude Code's time limit aborted the run's controller; collecting and
+      // checking get a fresh one, which deleting the fork still stops.
+      if (controller.signal.aborted) { controller = new AbortController(); controllers.set(job.id, controller); }
+      if (removed.has(job.id)) throw abortError(controller.signal);
       job.status = 'collecting'; save(job);
       // The Stop hook's last transcript send runs as Claude Code exits.
-      await new Promise((resolve) => setTimeout(resolve, 3000));
-      const collected = await vmJson('collect-snapshots', job.id, { original: job.original_final, parent: job.parent });
+      await sleep(settleMs, controller.signal);
+      if (removed.has(job.id) || controller.signal.aborted) throw abortError(controller.signal);
+      const collected = await runJson('collect-snapshots', job.id, { original: job.original_final, parent: job.parent }, { signal: controller.signal });
+      if (removed.has(job.id) || controller.signal.aborted) throw abortError(controller.signal);
       job.comparison = { original: job.original_final, fork: collected.final, changes: collected.changes ?? [],
         same_files: collected.final ? (collected.changes ?? []).length === 0 : null };
       // Checked even when Claude Code failed or ran out of time: what it left
       // behind is still what gets graded.
-      if (job.check && !(controller.signal.aborted && !job.timed_out)) {
-        // Claude Code's time limit aborted the run's controller; the check
-        // gets a fresh one, which deleting the fork still stops.
-        if (controller.signal.aborted) { controller = new AbortController(); controllers.set(job.id, controller); }
+      if (job.check) {
         await check(job, controller);
+        if (removed.has(job.id) || controller.signal.aborted) throw abortError(controller.signal);
       }
       job.status = job.error ? 'failed' : 'completed';
     } catch (error) {
-      job.status = 'failed'; job.error = String(error.message ?? error).slice(0, 400);
+      if (removed.has(job.id)) {
+        markCancelled(job);
+      } else {
+        job.status = 'failed';
+        job.error = String(error.message ?? error).slice(0, 400);
+      }
     } finally {
       clearTimeout(deadline);
-      // Never reached the check: the fork could not start, or was deleted.
-      if (job.check?.status === 'pending') job.check.status = 'skipped';
+      if (removed.has(job.id)) {
+        markCancelled(job);
+      } else if (job.check?.status === 'pending') {
+        // Never reached the check: the fork could not start.
+        job.check.status = 'skipped';
+      }
       save(job);
-      await vmJson('stop', job.id, null).catch(() => {});
-      await retire(job.id);
+      if (!removed.has(job.id)) {
+        await runJson('stop', job.id, null).catch(() => {});
+        await retire(job.id);
+      }
       log(`[raytace][playground] ${job.id.slice(0, 12)} ${job.status}${job.comparison ? `, ${job.comparison.changes.length} file(s) differ from the original` : ''}${job.check ? `, check ${job.check.status}` : ''}${job.error ? `: ${job.error}` : ''}`);
     }
   }
 
   /** Runs the fork's check command in its sandbox; exit 0 passes. */
   async function check(job, controller) {
+    if (removed.has(job.id) || controller.signal.aborted) return;
     job.status = 'checking'; job.check.status = 'running'; save(job);
     const started = Date.now();
     try {
-      const { code, stdout, stderr } = await vmAction('exec', job.id, {
+      const { code, stdout, stderr } = await runAction('exec', job.id, {
         argv: ['sh', '-c', job.check.command],
         cwd: '/workspace',
         timeout_seconds: CHECK_SECONDS,
         mode: 'capture',
         max_output_bytes: 20000,
       }, { signal: controller.signal });
+      if (removed.has(job.id) || controller.signal.aborted) return;
       if (code !== 0) throw new Error((stderr.trim().split('\n').at(-1) || `exit ${code}`).slice(0, 300));
       const outcome = JSON.parse(stdout.trim().split('\n').at(-1) || '{}');
       Object.assign(job.check, { exit_code: outcome.exit_code, output: outcome.output ?? '',
         status: outcome.timed_out ? 'timed_out' : outcome.exit_code === 0 ? 'passed' : 'failed' });
     } catch (error) {
-      // The check could not run at all: neither a pass nor a fail.
-      Object.assign(job.check, { status: 'error', output: String(error.message ?? error).slice(0, 400) });
+      if (!removed.has(job.id)) {
+        // The check could not run at all: neither a pass nor a fail.
+        Object.assign(job.check, { status: 'error', output: String(error.message ?? error).slice(0, 400) });
+      }
     } finally {
       job.check.duration_ms = Date.now() - started;
     }
@@ -366,13 +438,16 @@ export function startPlayground({ db, transcriptsDir, hookSource, log = console.
     if (waiting !== -1) {
       // Never started: there is no sandbox to delete.
       queue.splice(waiting, 1);
-      job.status = 'cancelled'; job.deleted_at = new Date().toISOString();
-      if (job.check) job.check.status = 'skipped';
+      markCancelled(job);
+      job.deleted_at = new Date().toISOString();
       save(job); return job;
     }
+    removed.add(id);
     controllers.get(id)?.abort();
-    await vmJson('stop', id, null).catch(() => {});
-    await vmJson('delete', id, null, { extraArgs: ['--confirm', id] }).catch((error) => { if (!/No such|not found|Invalid sandbox/i.test(error.message)) throw error; });
+    const active = activeRuns.get(id);
+    if (active) await active.catch(() => {});
+    await runJson('stop', id, null).catch(() => {});
+    await runJson('delete', id, null, { extraArgs: ['--confirm', id] }).catch((error) => { if (!/No such|not found|Invalid sandbox/i.test(error.message)) throw error; });
     job.deleted_at = new Date().toISOString(); save(job);
     return job;
   }
@@ -411,13 +486,13 @@ export function startPlayground({ db, transcriptsDir, hookSource, log = console.
           // Retaining a recent or kept fork must retain its files, not its execution.
           job.recovery_stop_pending = true; // block new work while the stop is in flight too
           try {
-            await vmJson('stop', job.id, null);
+            await runJson('stop', job.id, null);
           } catch (error) {
             // A creating job may not have made its container. Confirm absence
             // with a successful host inventory; an unreachable host proves nothing.
             let absent = false;
             try {
-              const inventory = await vmAction('list', null, null);
+              const inventory = await runAction('list', null, null);
               const boxes = inventory.code === 0 ? JSON.parse(inventory.stdout) : null;
               absent = Array.isArray(boxes) && !boxes.some((box) => box.id === job.id);
             } catch { /* keep the unknown state visible and retryable */ }
@@ -440,7 +515,7 @@ export function startPlayground({ db, transcriptsDir, hookSource, log = console.
     }
     // Fork sandboxes this database has no record of: reported, never deleted,
     // since another RayTrace (a test run, another checkout) may own them.
-    const { code, stdout } = orphans ? await vmAction('list', null, null).catch(() => ({ code: 1 })) : { code: 1 };
+    const { code, stdout } = orphans ? await runAction('list', null, null).catch(() => ({ code: 1 })) : { code: 1 };
     if (code === 0) {
       for (const box of JSON.parse(stdout || '[]')) {
         if (FORK_ID.test(box.id) && !forks.has(box.id)) {
