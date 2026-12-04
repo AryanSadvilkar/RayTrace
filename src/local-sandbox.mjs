@@ -14,7 +14,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join, posix } from 'node:path';
-import { AGENTS } from './agents.mjs';
+import { AGENTS, normalizeAgent } from './agents.mjs';
 import { paths } from './paths.mjs';
 import { portInUse, runningPid, start as startProxy, stop as stopProxy } from './proxy-process.mjs';
 import { portOf, readConfig } from './config.mjs';
@@ -222,22 +222,24 @@ export function sandboxName(flags, root) {
   return name;
 }
 
-export async function create(name, { root, files, skipped, total, archive }) {
+export async function create(name, { root, files, skipped, total, archive, agent = null, launch = false }) {
   ensureVm();
+  const normalizedAgent = agent ? normalizeAgent(agent) : null;
   const id = `rtp-${randomBytes(16).toString('hex')}`;
   const token = randomBytes(32).toString('base64url');
   say(`Copying ${files.length} files (${(total / 1048576).toFixed(1)} MiB) from ${root} into a new sandbox`);
   if (skipped.length) say(`Left out (${skipped.length}): ${skipped.slice(0, 8).join(', ')}${skipped.length > 8 ? ', ...' : ''}`);
   projects(['create', id, '--archive', '-'], { input: archive });
   // Recorded before anything else can fail, so destroy can always find it.
-  save({ ...registry(), [id]: { name, root, token, created: new Date().toISOString() } });
+  save({ ...registry(), [id]: { name, root, token, created: new Date().toISOString(), ...(normalizedAgent ? { agent: normalizedAgent } : {}) } });
   projects(['start', id]);
   projects(['enable-claude', id], { input: readFileSync(HOOK) });
   projects(['set-token', id], { input: token });
   await ensureBridge();
   say(`\nLocal sandbox ${name} (${id}) is running.`);
-  say('Claude Code sessions in it go to your local dashboard; commands, files and connections are recorded in the VM.');
-  say(`Open it:  raytrace connect ${name}`);
+  say('Agent sessions in it go to your local dashboard; commands, files and connections are recorded in the VM.');
+  say(`Open it:  raytrace connect ${name}${normalizedAgent ? ` --${normalizedAgent}` : ''}`);
+  if (normalizedAgent && launch) await shell(id, { agent: normalizedAgent });
 }
 
 /** Derives a unique local sandbox name when branching without an explicit `--name`. */
@@ -524,16 +526,17 @@ export async function destroy(ref, flags, { ask, interactive }) {
 export const promptsLink = (id) => `http://127.0.0.1:${portOf(readConfig())}/?box=${encodeURIComponent(id)}`;
 
 export async function shell(id, { agent } = {}) {
+  const normalized = agent ? normalizeAgent(agent) : null;
   id = pickId(id);
   ensureVm();
   startWithHook(id);
   await ensureBridge();
   const { name } = registry()[id];
-  say(agent ? `Connected to ${name}, starting ${AGENTS[agent].name} without approval prompts (the sandbox is what contains it); when it exits you are in the sandbox's shell. The sandbox keeps running.`
-    : `Connected to ${name}. Run \`claude\` (or codex) here; exit to leave. The sandbox keeps running.`);
+  say(normalized ? `Connected to ${name}, starting ${AGENTS[normalized].name} without approval prompts (the sandbox is what contains it); when it exits you are in the sandbox's shell. The sandbox keeps running.`
+    : `Connected to ${name}. Run \`claude\`, \`codex\`, or \`gemini\` here; exit to leave. The sandbox keeps running.`);
   say(`Its prompts, and only its: ${promptsLink(id)}`);
   say('Recorded commands, files and connections: raytrace open, then Sandbox evidence\n');
-  projects(['shell', id, ...(agent ? ['--agent', agent] : [])], { inherit: true, check: false });
+  projects(['shell', id, ...(normalized ? ['--agent', normalized] : [])], { inherit: true, check: false });
   say(`\nLeft ${name}. It is still running. Back in: raytrace connect ${name}   Stop it: raytrace sandbox stop ${name}`);
   await maybeStarPrompt();
 }

@@ -13,7 +13,7 @@ import { commandMarker } from './gvisor-forwarder.mjs';
 // (its own shell setup runs several) is never that call. A call recorded
 // without a tool name is still considered, as before. Call-id markers are
 // exact and need no such check.
-const COMMAND_TOOLS = /^(bash|shell|exec_command|local_shell|container\.exec)$/i;
+const COMMAND_TOOLS = /^(bash|shell|shell_command|exec_command|local_shell|container\.exec|run_shell_command|run_command|execute_command)$/i;
 const runsCommands = (candidate) => !candidate.tool_name || COMMAND_TOOLS.test(candidate.tool_name);
 
 /**

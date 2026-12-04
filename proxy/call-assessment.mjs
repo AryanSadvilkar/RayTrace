@@ -137,7 +137,7 @@ function keyLines(excerptText) {
  * `context` is `{ args, result }` for the tool call, or null when none claimed it.
  */
 export function groupStates(group, context) {
-  const intent = context?.args != null ? clip(proposedCommand(context.args), MAX_INTENT_CHARS) : null;
+  const intent = context?.args != null ? clip(proposedCommand(context.args, context?.tool_name), MAX_INTENT_CHARS) : null;
   const text = resultText(context?.result);
   const resultExcerptText = text ? resultExcerpt(text) : null;
   const entries = group.trees.map((tree, index) => {

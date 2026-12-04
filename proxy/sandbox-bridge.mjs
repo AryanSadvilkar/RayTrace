@@ -16,13 +16,19 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 const MAX_BODY = 4_500_000;
+const MAX_MODEL_BODY = 20_000_000;
 
-export function startSandboxBridge({ dataDir, port, ingest }) {
-  async function sandboxFor(token) {
+const isModelRoute = (url) => typeof url === 'string' && (
+  url.startsWith('/v1/') || url.startsWith('/v1beta/') || url.startsWith('/gemini/') || url.startsWith('/openrouter/v1/')
+);
+
+export function startSandboxBridge({ dataDir, port, ingest, forwardModel = null }) {
+  async function sandboxInfoFor(token) {
     if (typeof token !== 'string' || token.length < 40) return null;
     try {
       const boxes = JSON.parse(await readFile(join(dataDir, 'sandboxes.json'), 'utf8'));
-      return Object.keys(boxes).find((id) => boxes[id]?.token === token) ?? null;
+      const id = Object.keys(boxes).find((key) => boxes[key]?.token === token) ?? null;
+      return id ? { id, created: boxes[id]?.created ?? null } : null;
     } catch { return null; }
   }
 
@@ -31,8 +37,20 @@ export function startSandboxBridge({ dataDir, port, ingest }) {
     if (req.method === 'GET' && req.url === '/raytace/identity') {
       return json(200, { service: 'raytrace-bridge', version: 1 });
     }
+    if (forwardModel && isModelRoute(req.url)) {
+      const box = await sandboxInfoFor(req.headers['x-raytace-sandbox-token']);
+      if (!box) return json(403, { error: 'Unknown sandbox token.' });
+      const chunks = []; let size = 0;
+      for await (const part of req) { size += part.length; if (size > MAX_MODEL_BODY) return json(413, { error: 'Request too large.' }); chunks.push(part); }
+      try {
+        await forwardModel({ sandbox: box.id, createdAt: box.created, req, body: Buffer.concat(chunks), res });
+      } catch (error) {
+        if (!res.headersSent) json(502, { error: error.message });
+      }
+      return;
+    }
     if (req.method !== 'POST' || req.url !== '/raytace/ingest/claude-code') return json(404, { error: 'Unknown endpoint.' });
-    const sandbox = await sandboxFor(req.headers['x-raytace-sandbox-token']);
+    const sandbox = (await sandboxInfoFor(req.headers['x-raytace-sandbox-token']))?.id ?? null;
     if (!sandbox) return json(403, { error: 'Unknown sandbox token.' });
     const chunks = []; let size = 0;
     for await (const part of req) { size += part.length; if (size > MAX_BODY) return json(413, { error: 'Request too large.' }); chunks.push(part); }
@@ -44,6 +62,6 @@ export function startSandboxBridge({ dataDir, port, ingest }) {
     } catch (error) { json(500, { error: error.message }); }
   });
   server.on('error', (error) => console.error(`Sandbox bridge on :${port} did not start: ${error.message}. Local sandboxes' Claude Code sessions will not reach the dashboard.`));
-  server.listen(port, '127.0.0.1', () => console.log(`Sandbox bridge listening on http://127.0.0.1:${port}`));
+  server.listen(port, '127.0.0.1', () => console.log(`Sandbox bridge listening on http://127.0.0.1:${server.address().port}`));
   return server;
 }

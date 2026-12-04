@@ -42,6 +42,10 @@ export function proposedCommand(argsRaw, name) {
     if (text) return clip(text, 200);
   }
   if (typeof value === 'string' && value.trim() && !/\*\*\* Begin Patch|apply_patch/.test(value)) return clip(value.trim(), 200);
+  if (args && typeof args === 'object' && /^(?:WebFetch|WebSearch|web_fetch|google_web_search|web_search)$/i.test(String(name ?? ''))) {
+    const target = [args.url, args.query, args.search_query, args.prompt].find((v) => typeof v === 'string' && v.trim());
+    if (target) return clip(target.trim(), 200);
+  }
   return describeCall(typeof argsRaw === 'string' ? argsRaw : JSON.stringify(argsRaw ?? ''));
 }
 export function evidenceFor(payload, exchangeId) {

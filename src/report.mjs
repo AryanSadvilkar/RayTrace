@@ -20,7 +20,7 @@ const MAX_COMMANDS = 30;
 const MAX_FILES = 40;
 const MAX_VIOLATIONS = 40;
 const COMMAND_CHARS = 120;
-const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'apply_patch']);
+const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'apply_patch', 'write_file', 'edit_file', 'replace']);
 
 // What a key or token looks like. A `name=value` match keeps the name.
 const SECRETS = [

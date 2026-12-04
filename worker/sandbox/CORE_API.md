@@ -71,7 +71,7 @@ Unless noted, a function raises `ValueError` on bad input and
   4. Put back its hook and lists from the host's copies.
   5. Call `remember()`.
 - `shell(sid, agent=None, env_file=None)`: an interactive bash in a started sandbox,
-  optionally starting `claude` or `codex` first and/or passing a host `--env-file`
+  optionally starting `claude`, `codex`, or `gemini` first and/or passing a host `--env-file`
   to `docker exec` for this session only. Returns its exit code.
 - `stop(sid)`.
 - `delete(sid, forget_evidence=False)`: the sandbox must be stopped. Removes:
@@ -91,7 +91,8 @@ Unless noted, a function raises `ValueError` on bad input and
 - `install_claude_hooks(container, hook)`: installs, owned by root:
   - the hook script;
   - Claude Code's managed settings;
-  - Codex's managed config.
+  - Codex's managed config;
+  - Gemini CLI's managed settings, guardrail hook, and model relay.
 - `enable_claude(sid, hook)`: does the same, and keeps the host's copy that
   `start()` puts back.
 - `set_token(sid, token)`: writes `~/.raytace/sandbox-token`, the credential the
@@ -107,7 +108,8 @@ Unless noted, a function raises `ValueError` on bad input and
   - `workspace_mode`: `'live'` (two-pass reflink clone), `'snapshot'` (`git archive` of `commit`), or `'empty'`.
   - `inherit_env`: reflink clones `<parent>-env` when present.
   - `auth_mode`: `'fresh'` (empty `/home/node`) or `'owner_session'` (copies only `AUTH_ALLOWLIST`:
-    `.claude/.credentials.json`, `.claude.json`, `.claude/settings.json`, `.raytace-codex/config.toml`).
+    `.claude/.credentials.json`, `.claude.json`, `.claude/settings.json`, `.raytace-codex/config.toml`,
+    `.gemini/oauth_creds.json`, `.gemini/google_accounts.json`, `.gemini/settings.json`, `.gemini/.env`).
   - `copy_sandbox_token`: separate internal opt-in copying `.raytace/sandbox-token` for Playground attribution (never part of `AUTH_ALLOWLIST`).
   - Carries over parent guardrails (`restricted`, `watched`, `blocked`) whenever `workspace_mode != 'empty'`,
     applied after host-supplied `files`/`delete` overrides.
@@ -163,9 +165,9 @@ The steps run in this order, and each can run on its own:
 `install → network → services → image → activate`. Pass `--root` for where the
 core runs from: `/opt/raytace` locally, `/opt/raytace/current` behind releases.
 
-`image` builds with exact `CLAUDE_CODE_VERSION` and `CODEX_VERSION`. These are
+`image` builds with exact `CLAUDE_CODE_VERSION`, `CODEX_VERSION`, and `GEMINI_CLI_VERSION`. These are
 either given, or the tested ones in `agents.json`. It then checks
-`claude --version` and `codex --version` in the image.
+`claude --version`, `codex --version`, and `gemini --version` in the image.
 
 `activate` restarts the services in this order: resolver, collector, viewer.
 It then checks:

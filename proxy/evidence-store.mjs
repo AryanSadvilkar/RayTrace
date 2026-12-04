@@ -37,7 +37,7 @@ const nsText = (value) => (typeof value === 'string' && /^(0|[1-9]\d*)$/.test(va
 const intOrNull = (value) => (Number.isInteger(Number(value)) && value !== null && value !== '' ? Number(value) : null);
 const marks = (list) => list.map(() => '?').join(',');
 const CALL_TYPES = /function_call|tool_use|tool_call/i;
-const ROUTES = `(e.route LIKE '%/responses' OR e.route LIKE '%/messages' OR e.route LIKE '%/chat/completions')`;
+const ROUTES = `(e.route LIKE '%/responses' OR e.route LIKE '%/messages' OR e.route LIKE '%/chat/completions' OR e.route LIKE '%:generateContent' OR e.route LIKE '%:streamGenerateContent')`;
 const DECODER_VERSION = 'gvisor-collector-1';
 const ATTRIBUTOR_VERSION = 'causal-window-1';
 
@@ -138,8 +138,9 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
 
   // ------------------------------------------------------------ agent intent
 
-  const selectSession = q('SELECT id FROM agent_sessions WHERE external_session_id = ? ORDER BY started_at_ms LIMIT 1');
+  const selectSession = q('SELECT id, agent_name FROM agent_sessions WHERE external_session_id = ? ORDER BY started_at_ms LIMIT 1');
   const insertSession = q('INSERT INTO agent_sessions (id, external_session_id, agent_name, started_at_ms) VALUES (?, ?, ?, ?)');
+  const updateSessionAgent = q('UPDATE agent_sessions SET agent_name = ? WHERE id = ? AND agent_name IS NULL');
   const selectContinuedTurn = q('SELECT id FROM agent_turns WHERE session_id = ? AND prompt_key = ? ORDER BY sequence_number DESC LIMIT 1');
   const nextSequence = q('SELECT COALESCE(MAX(sequence_number) + 1, 0) AS n FROM agent_turns WHERE session_id = ?');
   const insertTurn = q(`INSERT INTO agent_turns (id, session_id, sequence_number, user_prompt_sha, started_at_ms, status, prompt_key)
@@ -305,10 +306,14 @@ export function openEvidenceStore(file, { readOnly = false, redaction = {} } = {
 
   function ensureSession(row, startedMs) {
     const external = typeof row.session_id === 'string' && row.session_id ? row.session_id : null;
+    const agentName = typeof row.agent_name === 'string' && row.agent_name ? row.agent_name : null;
     const found = external ? selectSession.get(external) : null;
-    if (found) return found.id;
+    if (found) {
+      if (agentName && !found.agent_name) updateSessionAgent.run(agentName, found.id);
+      return found.id;
+    }
     const id = randomUUID();
-    insertSession.run(id, external, null, toMs(row.session_started_at) ?? startedMs);
+    insertSession.run(id, external, agentName, toMs(row.session_started_at) ?? startedMs);
     return id;
   }
 

@@ -36,13 +36,17 @@ const TOOLS = {
   WebFetch: 'web', WebSearch: 'web',
   TodoWrite: 'plan', TodoRead: 'plan', AskUserQuestion: 'plan', ExitPlanMode: 'plan', EnterPlanMode: 'plan', ToolSearch: 'plan',
   Task: 'delegate', Agent: 'delegate', Skill: 'delegate', SlashCommand: 'delegate',
-  // Codex and other agents
+  // Codex, Gemini CLI, and other agents
   update_plan: 'plan', view_image: 'read', write_stdin: 'run', web_search: 'web',
-  read_file: 'read', list_dir: 'search', list_files: 'search', grep_files: 'search', search_files: 'search',
-  write_file: 'write', edit_file: 'edit',
+  read_file: 'read', read_many_files: 'read', list_dir: 'search', list_files: 'search', list_directory: 'search',
+  grep_files: 'search', search_files: 'search', search_file_content: 'search', grep_search: 'search',
+  glob: 'search', grep: 'search', ls: 'search',
+  write_file: 'write', edit_file: 'edit', replace: 'edit',
+  web_fetch: 'web', google_web_search: 'web',
+  write_todos: 'plan', todo_write: 'plan', save_memory: 'plan',
 };
 /** Tools whose argument is a shell command line. */
-const SHELL_TOOLS = /^(bash|shell|shell_command|exec_command|local_shell|container\.exec|unified_exec|run_terminal_cmd|run_command|execute_command)$/i;
+const SHELL_TOOLS = /^(bash|shell|shell_command|exec_command|local_shell|container\.exec|unified_exec|run_terminal_cmd|run_shell_command|run_command|execute_command)$/i;
 const EDITOR_TOOLS = /^(str_replace_editor|str_replace_based_edit_tool|text_editor)$/;
 
 /** The call's arguments as an object; captures can carry them JSON-encoded twice. */

@@ -323,13 +323,20 @@ export async function doctor(flags = {}) {
   return result;
 }
 
-// ------------------------------------------------------------------ codex
+// ------------------------------------------------------------------ codex / gemini
 
 export async function codex(args) {
   const config = readConfig();
   if (!config.OPENROUTER_API_KEY) { say('`raytrace codex` routes Codex through OpenRouter. Add a key first: raytrace setup --openrouter-key <key>'); process.exitCode = 1; return; }
   if (!(await healthy(portOf(config)))) await startCommand();
   const child = spawn(process.execPath, [paths.codex, ...args], { stdio: 'inherit', env: proxyEnv(config) });
+  await new Promise((done) => child.on('exit', (code, signal) => { process.exitCode = code ?? (signal ? 1 : 0); done(); }));
+}
+
+export async function gemini(args) {
+  const config = readConfig();
+  if (!(await healthy(portOf(config)))) await startCommand();
+  const child = spawn(process.execPath, [paths.gemini, ...args], { stdio: 'inherit', env: proxyEnv(config) });
   await new Promise((done) => child.on('exit', (code, signal) => { process.exitCode = code ?? (signal ? 1 : 0); done(); }));
 }
 

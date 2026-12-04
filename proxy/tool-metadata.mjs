@@ -110,12 +110,21 @@ export function omitToolChunkIds(value) {
 // --- native tools ------------------------------------------------------------------
 
 // Tools that work on files inside the agent: no program starts, so a sandbox
-// has no process to see for them. Claude Code's, and Codex's apply_patch.
-const FILE_TOOLS = { Read: 'read', NotebookRead: 'read', Write: 'wrote', Edit: 'wrote', MultiEdit: 'wrote', NotebookEdit: 'wrote',
-  apply_patch: 'wrote', Glob: 'listed', LS: 'listed', Grep: 'listed' };
+// has no process to see for them. Claude Code's, Codex's apply_patch, and Gemini CLI's.
+const FILE_TOOLS = {
+  Read: 'read', NotebookRead: 'read', Write: 'wrote', Edit: 'wrote', MultiEdit: 'wrote', NotebookEdit: 'wrote',
+  apply_patch: 'wrote', Glob: 'listed', LS: 'listed', Grep: 'listed',
+  // Gemini CLI native names
+  read_file: 'read', read_many_files: 'read', write_file: 'wrote', edit_file: 'wrote', replace: 'wrote',
+  glob: 'listed', list_directory: 'listed', list_dir: 'listed', ls: 'listed',
+  grep: 'listed', search_file_content: 'listed', grep_search: 'listed',
+};
 // Others that run inside the agent too; so does every MCP tool (mcp__server__tool).
-const AGENT_TOOLS = new Set(['TodoWrite', 'TodoRead', 'WebFetch', 'WebSearch', 'Task', 'Agent', 'Skill', 'ToolSearch', 'AskUserQuestion', 'ExitPlanMode', 'EnterPlanMode',
-  'update_plan', 'view_image', 'web_search']);
+const AGENT_TOOLS = new Set([
+  'TodoWrite', 'TodoRead', 'WebFetch', 'WebSearch', 'Task', 'Agent', 'Skill', 'ToolSearch', 'AskUserQuestion', 'ExitPlanMode', 'EnterPlanMode',
+  'update_plan', 'view_image', 'web_search',
+  'web_fetch', 'google_web_search', 'write_todos', 'todo_write', 'save_memory',
+]);
 
 function toolArgs(argsRaw) {
   if (argsRaw && typeof argsRaw === 'object' && !Array.isArray(argsRaw)) return argsRaw;
@@ -133,12 +142,19 @@ export function callKind(name) {
 export function nativeFileOperation(name, argsRaw) {
   if (!Object.hasOwn(FILE_TOOLS, name)) return null;
   const args = toolArgs(argsRaw) ?? {};
-  const path = [args.file_path, args.notebook_path, args.path].find((value) => typeof value === 'string' && value);
+  const path = [
+    args.file_path, args.absolute_path, args.filePath, args.dir_path, args.directory, args.notebook_path, args.path,
+    ...(Array.isArray(args.paths) ? args.paths : []),
+  ].find((value) => typeof value === 'string' && value);
+  const isGrep = /^(?:Grep|grep|search_file_content|grep_search)$/.test(name);
+  const isGlob = /^(?:Glob|glob)$/.test(name);
+  const isRead = /^(?:Read|read|read_file|read_many_files)$/.test(name);
   // A search that prints matching lines puts file contents in context.
-  const op = name === 'Grep' && args.output_mode === 'content' ? 'read' : FILE_TOOLS[name];
-  const pattern = typeof args.pattern === 'string' ? args.pattern : null;
+  const op = isGrep && args.output_mode === 'content' ? 'read' : FILE_TOOLS[name];
+  const pattern = typeof args.pattern === 'string' ? args.pattern : (typeof args.query === 'string' ? args.query : null);
   if (!path && !pattern) return null;
-  const range = name === 'Read' && Number.isFinite(args.offset) ? `, from line ${args.offset}` : '';
+  const offset = Number.isFinite(args.offset) ? args.offset : (Number.isFinite(args.start_line) ? args.start_line : null);
+  const range = isRead && offset !== null ? `, from line ${offset}` : '';
   return { op, path: path ?? '.',
-    text: name === 'Grep' ? `"${pattern ?? ''}" in ${path ?? '.'}` : name === 'Glob' ? `${pattern ?? '*'}${path ? ` in ${path}` : ''}` : `${path}${range}` };
+    text: isGrep ? `"${pattern ?? ''}" in ${path ?? '.'}` : isGlob ? `${pattern ?? '*'}${path ? ` in ${path}` : ''}` : `${path}${range}` };
 }

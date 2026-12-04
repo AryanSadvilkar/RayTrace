@@ -202,7 +202,7 @@ export function formatLocalSummary(completion, model) {
   };
 }
 
-const SHELL_TOOLS = /^(bash|shell|shell_command|exec_command|local_shell|container\.exec|unified_exec|run_terminal_cmd|run_command|execute_command)$/i;
+const SHELL_TOOLS = /^(bash|shell|shell_command|exec_command|local_shell|container\.exec|unified_exec|run_terminal_cmd|run_shell_command|run_command|execute_command)$/i;
 
 /** Deterministic rules-only summary with no model call, built from tool calls,
  * error lines, exit codes, and touched files (inspired by call-assessment.mjs rulesOnly). */

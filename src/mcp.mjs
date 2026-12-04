@@ -48,7 +48,7 @@ const INSTRUCTIONS = `RayTrace sandboxes: isolated copies of a Git project where
 const COMMAND_MAX = 16000;
 const commandIdSchema = { type: 'string', pattern: '^cmd-[a-f0-9]{32}$', description: 'The command id (cmd-...), from run_command.' };
 const idSchema = { type: 'string', pattern: '^rtp-[a-f0-9]{32}$', description: 'The cloud sandbox id (rtp-...), from list_sandboxes.' };
-const agentSchema = { type: 'string', enum: ['claude', 'codex'], description: 'The coding agent to start in the terminal: claude (Claude Code, the default) or codex (Codex).' };
+const agentSchema = { type: 'string', enum: ['claude', 'codex', 'gemini'], description: 'The coding agent to start in the terminal: claude (Claude Code, the default), codex (Codex), or gemini (Gemini CLI).' };
 const refSchema = { type: 'string', minLength: 1, maxLength: 64, description: "A cloud sandbox's id (rtp-...), or a local sandbox's name, from list_sandboxes." };
 
 const TOOLS = [
@@ -108,7 +108,7 @@ const TOOLS = [
     description: "Open a new terminal on the user's machine, connected to a sandbox, with Claude Code or Codex starting in it (a stopped sandbox is started). The user works there, and that session is recorded. Use when the user asks to connect to, open or work in a sandbox.",
     inputSchema: {
       type: 'object',
-      properties: { id: refSchema, agent: { ...agentSchema, enum: ['claude', 'codex', 'none'], description: `${agentSchema.description} none opens a plain shell.` },
+      properties: { id: refSchema, agent: { ...agentSchema, enum: ['claude', 'codex', 'gemini', 'none'], description: `${agentSchema.description} none opens a plain shell.` },
         claude: { type: 'boolean', description: 'Older form: false is agent: "none".' } },
       required: ['id'],
       additionalProperties: false,

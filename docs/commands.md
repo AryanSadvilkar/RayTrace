@@ -47,7 +47,7 @@ Create, derive, inspect, and manage isolated gVisor sandboxes locally (`--local`
 ```sh
 # From the current Git repository (cloud or local)
 raytrace sandbox create [--local] [--name <name>] [--size small|medium|large] \
-  [--env-profile <name>] [--connect [--repo owner/name]] [--yes]
+  [--agent claude|codex|gemini] [--env-profile <name>] [--connect [--repo owner/name]] [--yes]
 
 # From a published org Master Sandbox (cloud; works with a repo or --empty)
 raytrace sandbox create --from-master <master> [--empty] [--name <name>] \
@@ -82,7 +82,7 @@ raytrace sandbox create --from <parent-id> [--local] [--name <name>] \
 
 | Command | Description |
 |---|---|
-| `raytrace connect [id] [--local] [--claude \| --codex]` | Open an interactive shell in a sandbox (alias: `raytrace sandbox shell [id]`). `--claude` or `--codex` launches that agent directly. |
+| `raytrace connect [id] [--local] [--claude \| --codex \| --gemini] [--agent <name>]` | Open an interactive shell in a sandbox (alias: `raytrace sandbox shell [id]`). `--claude`, `--codex`, or `--gemini` (or `--agent gemini`) launches that agent directly. |
 | `raytrace sandbox list [--local]` | List live sandboxes with status, size, master, env profile, and parent lineage. |
 | `raytrace sandbox start [id] [--size small\|medium\|large]` | Start a stopped or archived sandbox (optionally resizing on cloud). |
 | `raytrace sandbox stop [id]` | Stop a running sandbox while keeping its files. |
@@ -137,13 +137,35 @@ Org-scoped secrets encrypted at rest (AES-256-GCM), injected **at exec time only
 
 ---
 
-## Editor MCP, Codex & Model Keys
+## Editor MCP, Agents & Model Keys
 
 | Command | Description |
 |---|---|
 | `raytrace mcp` | Run the stdio MCP server for Claude Code, Cursor, VS Code, or Codex (`npx -y @raytrace-cli/cli@latest mcp`). |
 | `raytrace codex [args...]` | Launch Codex routed through your local RayTrace proxy. |
+| `raytrace gemini [args...]` | Launch Gemini CLI (`@google/gemini-cli`) routed through your local RayTrace proxy. |
 | `raytrace key` | Show configured optional dashboard AI keys (`openrouter`, `typesafe`, `local`). |
 | `raytrace key openrouter [--remove]` | Set or remove your OpenRouter key (summaries, recaps, Chain of thought proposals). |
 | `raytrace key typesafe [--remove]` | Set or remove your TypeSafe (Jev) key (Chain of thought probability ranking and command severity). |
 | `raytrace key local --url <url> --model <model> [--api-key <key>] [--remove]` | Set or remove a local OpenAI-compatible server for step summaries. |
+
+### Gemini CLI (`@google/gemini-cli`)
+
+Run Gemini CLI inside an isolated RayTrace sandbox or directly on your host with every prompt, model response, token/cost metric, and tool call recorded through the RayTrace proxy:
+
+1. **Credentials:** Export your Gemini API key before launching:
+   ```sh
+   export GEMINI_API_KEY="your-gemini-api-key"
+   ```
+2. **Sandbox:**
+   ```sh
+   raytrace sandbox create --agent gemini       # add --local for a local Lima VM sandbox
+   raytrace connect my-box --gemini            # or: raytrace connect my-box --agent gemini
+   ```
+   Inside the sandbox, `@google/gemini-cli` is preinstalled with managed `/etc/gemini-cli/settings.json` (`GEMINI_CLI_SYSTEM_SETTINGS_PATH`), guardrail hooks for restricted files and blocked commands, and a local loopback relay that sets `GOOGLE_GEMINI_BASE_URL` and `GEMINI_API_BASE` so requests flow through `RAYTRACE_BROKER` with sandbox session attribution.
+3. **Host CLI:**
+   ```sh
+   raytrace gemini [args...]
+   ```
+   Starts the local RayTrace proxy if needed and sets `GOOGLE_GEMINI_BASE_URL`, `GEMINI_API_BASE`, `RAYTRACE_PROXY_URL`, and session headers (`x-raytace-session-id`, `x-raytace-session-started-at`, `x-raytace-agent: gemini`) while forwarding `/v1beta/models/*:generateContent` and `:streamGenerateContent` requests upstream to Google's Generative Language API.
+4. **Tool-call normalization & attribution:** Built-in Gemini CLI tools (`run_shell_command` / `shell`, `read_file`, `write_file`, `edit_file` / `replace`, `list_directory`, `glob`, `grep` / `search_file_content`, `web_fetch`, `google_web_search`) map to RayTrace's canonical tool-call shape (`Bash`, `Read`, `Write`, `Edit`, `LS`, `Glob`, `Grep`, `WebFetch`, `WebSearch`) for runtime attribution, file-access policy checks, call assessment, dashboard **Prompts**, `raytrace export`, and `raytrace report`.
