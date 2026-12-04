@@ -294,19 +294,23 @@ export async function doctor(flags = {}) {
   try {
     const { checks } = await import('./lima.mjs');
     const { vmStatus, inVm } = await import('./local-sandbox.mjs');
+    const { findWslDistro } = await import('./windows-wsl.mjs');
+    const wslDistro = process.platform === 'win32' ? findWslDistro() : null;
     let vm = null;
-    try { vm = vmStatus(); } catch { /* no Lima yet */ }
+    try { vm = vmStatus(); } catch { /* no VM yet */ }
     const rows = await checks({ vmRunning: vm === 'Running', runInVm: inVm });
     for (const { ok, label, detail, fix } of rows) {
       collected.push({ label, ok, detail, ...(fix ? { fix } : {}) });
       if (!json) say(`${ok === false ? '✗' : ok === null ? '·' : '✓'} ${label.padEnd(22)} ${detail}${fix ? `\n  ${''.padEnd(22)} fix: ${fix}` : ''}`);
     }
     if (vm) {
-      const detail = `raytrace: ${vm.toLowerCase()}`;
+      const detail = wslDistro ? `wsl2 (${wslDistro}): ${vm.toLowerCase()}` : `raytrace: ${vm.toLowerCase()}`;
       collected.push({ label: 'vm', ok: null, detail });
       if (!json) say(`· ${'vm'.padEnd(22)} ${detail}`);
     } else if (rows.every((row) => row.ok !== false)) {
-      const detail = 'not created yet; the first local sandbox makes it';
+      const detail = wslDistro
+        ? 'not set up yet; the first local sandbox installs the runtime in WSL2'
+        : 'not created yet; the first local sandbox makes it';
       collected.push({ label: 'vm', ok: null, detail });
       if (!json) say(`· ${'vm'.padEnd(22)} ${detail}`);
     }
@@ -354,8 +358,16 @@ export async function uninstall(flags) {
     if (purge) {
       // Before the folder goes: the Lima that RayTrace downloaded, which removes the VM, is in it.
       const { deleteVm } = await import('./local-sandbox.mjs');
-      try { if (deleteVm()) say('Deleted the local sandbox VM (raytrace) and its sandboxes.'); }
-      catch (error) { say(`The local sandbox VM was not deleted (${error.message.split('\n')[0]}); limactl delete --force raytrace removes it.`); }
+      try {
+        if (deleteVm()) {
+          say(process.platform === 'win32'
+            ? 'Removed the RayTrace local sandbox runtime and sandboxes from WSL2.'
+            : 'Deleted the local sandbox VM (raytrace) and its sandboxes.');
+        }
+      }
+      catch (error) {
+        say(`The local sandbox VM was not deleted (${error.message.split('\n')[0]}); ${process.platform === 'win32' ? 'remove /etc/raytace and /opt/raytace inside WSL2' : 'limactl delete --force raytrace removes it'}.`);
+      }
       rmSync(paths.home, { recursive: true, force: true });
       say(`Deleted ${paths.home}.`);
     }

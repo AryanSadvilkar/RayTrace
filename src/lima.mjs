@@ -17,7 +17,7 @@ import { totalmem } from 'node:os';
 import { join } from 'node:path';
 import { paths } from './paths.mjs';
 import { portInUse } from './proxy-process.mjs';
-import { windowsWslAdvice } from './windows-wsl.mjs';
+import { findWslDistro, windowsWslAdvice, wslExec } from './windows-wsl.mjs';
 
 export const LIMA_VERSION = '2.2.1';
 // Lima's release archives for each host, and their SHA-256 from the release's SHA256SUMS.
@@ -114,27 +114,79 @@ export function sandboxReach(rules) {
   return lines.filter((line) => line.includes('-j ACCEPT') && !line.includes('--dport 8799')).map((line) => line.match(/--dport (\d+)/)?.[1] ?? 'every local port');
 }
 
-export async function checks({ vmRunning = false, runInVm = null } = {}) {
+export async function checks({
+  vmRunning = false,
+  runInVm = null,
+  platform = process.platform,
+  findWsl = findWslDistro,
+  wslAdvice = windowsWslAdvice,
+  runWsl = wslExec,
+  checkPort = portInUse,
+} = {}) {
   const rows = [];
   const row = (ok, label, detail, fix) => rows.push({ ok, label, detail, fix });
-  const platform = process.platform;
+  const wslDistro = platform === 'win32' ? findWsl() : null;
 
   if (platform === 'win32') {
-    const wsl = windowsWslAdvice();
-    row(false, 'platform', 'Native Windows cannot run the local sandbox VM; use a WSL2 Linux distribution or a cloud sandbox.', wsl.fix);
-    row(null, 'wsl', wsl.detail, wsl.fix);
-  }
-  else if (platform !== 'darwin' && platform !== 'linux') row(false, 'platform', `${platform} is not supported for local sandboxes`);
+    if (wslDistro) {
+      row(true, 'platform', `Windows (WSL2 via ${wslDistro})`);
+      row(true, 'wsl2', `distribution "${wslDistro}" ready`);
+      try {
+        const py = runWsl(wslDistro, ['python3', '--version'], { check: false });
+        if (py?.status === 0) {
+          row(true, 'python3 (in WSL2)', String(py.stdout ?? '').trim().split(/\r?\n/)[0] || 'installed');
+        } else {
+          row(false, 'python3 (in WSL2)', 'not installed in WSL2',
+            `wsl -d ${wslDistro} -u root -- apt-get update && wsl -d ${wslDistro} -u root -- apt-get install -y python3`);
+        }
 
-  const lima = findLima();
-  if (lima?.binary) row(true, 'lima', `${lima.version} (${lima.source === 'managed' ? `downloaded by RayTrace, ${MANAGED}` : 'installed'})`);
-  else if (canDownload()) {
-    row(null, 'lima', `${lima?.old ? `${lima.old} is older than ${MINIMUM.join('.')}` : 'not installed'}; RayTrace downloads Lima ${LIMA_VERSION} on the first \`raytrace sandbox create --local\``);
-  } else {
-    row(false, 'lima', lima?.old ? `${lima.old} is older than ${MINIMUM.join('.')}` : 'not installed',
-      platform === 'win32'
-        ? 'Lima has no native Windows build and RayTrace does not download it there; use WSL2 or a cloud sandbox: https://github.com/Godcreatebugs/raytrace-cli/blob/main/docs/windows.md'
-        : 'install Lima: https://lima-vm.io/docs/installation/');
+        const dockerBin = runWsl(wslDistro, ['sh', '-c', 'command -v docker'], { check: false });
+        if (dockerBin?.status !== 0) {
+          row(false, 'docker (in WSL2)', 'not installed in WSL2',
+            `wsl -d ${wslDistro} -u root -- apt-get update && wsl -d ${wslDistro} -u root -- apt-get install -y docker.io (or enable Docker Desktop WSL2 integration for ${wslDistro})`);
+        } else if (!vmRunning) {
+          const dockerInfo = runWsl(wslDistro, ['docker', 'info', '--format', '{{json .Runtimes}}'], { check: false });
+          if (dockerInfo?.status === 0) {
+            row(true, 'docker (in WSL2)', 'responding');
+          } else {
+            row(false, 'docker (in WSL2)', 'installed, but daemon is not running',
+              `wsl -d ${wslDistro} -u root -- systemctl start docker (or start Docker Desktop)`);
+          }
+        }
+
+        const initProc = runWsl(wslDistro, ['ps', '-p', '1', '-o', 'comm='], { check: false });
+        if (initProc?.status === 0) {
+          const initName = String(initProc.stdout ?? '').trim();
+          if (initName === 'systemd') row(true, 'systemd (in WSL2)', 'running as PID 1');
+          else if (initName) {
+            row(false, 'systemd (in WSL2)', `PID 1 is "${initName}", not systemd`,
+              `add [boot]\\nsystemd=true to /etc/wsl.conf inside ${wslDistro}, then run: wsl --shutdown`);
+          }
+        }
+      } catch (err) {
+        row(false, 'wsl2', `could not run diagnostics in "${wslDistro}": ${err.message}`,
+          `wsl --status; ensure distribution "${wslDistro}" starts cleanly`);
+      }
+    } else {
+      const wsl = wslAdvice();
+      row(false, 'platform', 'Native Windows cannot run the local sandbox VM; use a WSL2 Linux distribution or a cloud sandbox.', wsl.fix);
+      row(null, 'wsl', wsl.detail, wsl.fix);
+    }
+  } else if (platform !== 'darwin' && platform !== 'linux') {
+    row(false, 'platform', `${platform} is not supported for local sandboxes`);
+  }
+
+  if (!wslDistro) {
+    const lima = findLima();
+    if (lima?.binary) row(true, 'lima', `${lima.version} (${lima.source === 'managed' ? `downloaded by RayTrace, ${MANAGED}` : 'installed'})`);
+    else if (canDownload()) {
+      row(null, 'lima', `${lima?.old ? `${lima.old} is older than ${MINIMUM.join('.')}` : 'not installed'}; RayTrace downloads Lima ${LIMA_VERSION} on the first \`raytrace sandbox create --local\``);
+    } else {
+      row(false, 'lima', lima?.old ? `${lima.old} is older than ${MINIMUM.join('.')}` : 'not installed',
+        platform === 'win32'
+          ? 'Lima has no native Windows build and RayTrace does not download it there; use WSL2 or a cloud sandbox: https://github.com/Godcreatebugs/raytrace-cli/blob/main/docs/windows.md'
+          : 'install Lima: https://lima-vm.io/docs/installation/');
+    }
   }
 
   if (platform === 'darwin') {
@@ -154,8 +206,9 @@ export async function checks({ vmRunning = false, runInVm = null } = {}) {
   }
 
   // The VM forwards the evidence viewer here; while it runs, the port is its own.
-  if (!vmRunning && await portInUse(VIEWER_PORT)) {
-    row(false, 'port 8798', 'in use; the evidence viewer needs it', 'stop what holds it (another Lima VM? limactl list)');
+  if (!vmRunning && await checkPort(VIEWER_PORT)) {
+    row(false, 'port 8798', 'in use; the evidence viewer needs it',
+      wslDistro ? 'stop what holds it' : 'stop what holds it (another Lima VM? limactl list)');
   }
   const gib = totalmem() / 1024 ** 3;
   if (gib < 8) row(null, 'memory', `${gib.toFixed(0)} GiB; the VM takes 4 GiB while it runs`);

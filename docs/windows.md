@@ -1,91 +1,97 @@
 # RayTrace on Windows
 
-Windows is **experimental**. This page is the honest version: what works
-today, what does not, and the two paths that get you a sandbox anyway.
+RayTrace runs natively on Windows (PowerShell or Windows Terminal), including
+`raytrace setup`, the local proxy and dashboard, **cloud sandboxes**
+([docs/cloud.md](cloud.md)), and **local sandboxes** (`raytrace sandbox create --local`)
+backed automatically by a **WSL2** Linux distribution.
 
-## What works on native Windows
+## Native Windows CLI + WSL2 local sandboxes
 
-Everything that does not need a local VM: installing the CLI, `raytrace
-setup`, the proxy and the local dashboard, and **cloud sandboxes**
-([docs/cloud.md](cloud.md)). Local sandboxes are the only part that does
-not work natively, for the reason below.
+When a WSL2 Linux distribution (such as Ubuntu) is installed, you can run local
+sandbox commands directly from PowerShell or Windows Terminal without launching
+the CLI inside WSL first:
 
-## What does not: local sandboxes
-
-Local sandboxes (`raytrace sandbox create --local`) run in a Linux VM
-managed by [Lima](https://lima-vm.io). Two facts combine against native
-Windows:
-
-- RayTrace downloads Lima for you on macOS and Linux only. Its pinned
-  release list has no Windows entry, and `raytrace doctor` will keep
-  reporting Lima as missing no matter how often you run setup.
-- Lima itself has no native Windows build. On Windows it is used inside
-  WSL2, which is exactly the first path below.
-
-On native Windows, `raytrace doctor` and local sandbox creation report that
-the VM is unavailable and offer a WSL2 or cloud path. Doctor also checks for
-a usable WSL distribution: Docker Desktop's internal distribution alone is
-not a user Linux environment for running RayTrace.
-
-## Path 1: local sandboxes inside WSL2
-
-Run RayTrace inside a WSL2 Linux distribution and it behaves like Linux,
-because it is Linux:
-
-1. Install WSL2 with Ubuntu, from an admin PowerShell:
+1. **Install WSL2 with Ubuntu** (skip if you already have a WSL2 distro):
 
    ```powershell
-   wsl --install
+   wsl --install -d Ubuntu
    ```
 
-   Reboot if Windows asks, then open Ubuntu once to finish its setup.
+   Reboot if Windows prompts you, then open Ubuntu once to finish creating your
+   Linux user account.
 
-2. Inside Ubuntu, install RayTrace. The npm package needs Node.js 22.16
-   or newer; the PyPI package brings its own Node:
+2. **Verify WSL2 prerequisites**:
 
-   ```sh
-   uvx --from raytrace-cli raytrace doctor
+   - **systemd**: Modern Windows 11 WSL2 enables systemd by default. If
+     `raytrace doctor` reports that PID 1 is not `systemd`, add the following to
+     `/etc/wsl.conf` inside Ubuntu and restart WSL with `wsl --shutdown`:
+
+     ```ini
+     [boot]
+     systemd=true
+     ```
+
+   - **Python 3 and Docker**: Install `python3` and `docker.io` inside your
+     WSL2 distribution (or enable Docker Desktop WSL2 integration for it):
+
+     ```powershell
+     wsl -d Ubuntu -u root -- apt-get update
+     wsl -d Ubuntu -u root -- apt-get install -y python3 docker.io
+     ```
+
+3. **Check readiness with `raytrace doctor`**:
+
+   ```powershell
+   raytrace doctor
    ```
 
-   (or `npx -y @raytrace-cli/cli@latest doctor` with Node installed).
+   RayTrace automatically selects your default WSL2 distribution (or the first
+   WSL2 distribution, ignoring `docker-desktop` / `docker-desktop-data`). To pin
+   a specific distribution, set `RAYTRACE_WSL_DISTRO`:
 
-3. Follow the Linux requirements `doctor` prints there: Lima and QEMU
-   (`sudo apt install qemu-system`), and access to `/dev/kvm`. Recent
-   WSL2 on Windows 11 exposes `/dev/kvm`; if `doctor` reports no
-   `/dev/kvm`, the VM runs emulated and is very slow, and cloud sandboxes
-   (path 2) are the better choice on that machine.
+   ```powershell
+   $env:RAYTRACE_WSL_DISTRO = "Ubuntu-24.04"
+   ```
 
-4. Keep the project inside the WSL2 filesystem (for example under `~`),
-   not under `/mnt/c`: the VM shares files with the sandbox, and the
-   Windows mount is much slower for that.
+4. **Create and use local sandboxes from PowerShell / Windows Terminal**:
 
-Then create sandboxes as on Linux:
+   ```powershell
+   cd C:\path\to\your-repo
+   raytrace sandbox create --local
+   raytrace sandbox list --local
+   raytrace connect my-repo --claude
+   raytrace sandbox stop my-repo
+   raytrace sandbox destroy my-repo
+   ```
 
-```sh
-raytrace sandbox create --local
-raytrace connect my-box --claude
-```
+   On first creation, RayTrace installs gVisor (`runsc`), the evidence
+   collector, the DNS forwarder, and the sandbox container image inside your WSL2
+   distribution—no separate Lima VM is downloaded. Your Windows project path is
+   translated automatically for WSL2 (`/mnt/<drive>/...`), and `raytrace connect`
+   opens an interactive terminal directly inside Windows Terminal / PowerShell.
 
-## Path 2: cloud sandboxes from native Windows
+   `raytrace uninstall --purge` removes only RayTrace's containers, images, and
+   `/etc/raytace` / `/opt/raytace` / `/var/lib/raytace` state inside WSL2—it
+   never deletes your WSL2 distribution.
 
-No VM, no Lima, nothing to install beyond the CLI:
+## Alternative: running inside WSL2 directly
 
-```sh
+You can also install and run the CLI directly inside Ubuntu (`uvx --from raytrace-cli raytrace doctor` or `npx -y @raytrace-cli/cli@latest doctor`). Keeping very large repositories inside the WSL2 filesystem (`~`) avoids cross-OS filesystem overhead.
+
+## Alternative: cloud sandboxes from native Windows
+
+If WSL2 is not available on your machine, cloud sandboxes work natively with
+nothing to install beyond the CLI:
+
+```powershell
 raytrace auth login
-cd your-project
+cd C:\path\to\your-repo
 raytrace sandbox create
 raytrace connect <sandbox-id> --claude
 ```
 
-[docs/cloud.md](cloud.md) covers what gets uploaded, the limits, and how
-to destroy a cloud sandbox when you are done.
+When no WSL2 distribution is installed, `raytrace doctor` and
+`raytrace sandbox create --local` report that native Windows cannot run the VM
+on its own and print exact `wsl --install` instructions.
 
-## Reporting what you find
-
-Windows feedback is genuinely useful here. If you try either path, open
-an issue with:
-
-- which path you took (native, WSL2, cloud) and your Windows version,
-- the output of `raytrace doctor` (run it where you ran the CLI: inside
-  WSL2 for path 1),
-- what worked and what failed, with any secrets removed.
+See [docs/cloud.md](cloud.md) for cloud sandbox limits and workflow details.

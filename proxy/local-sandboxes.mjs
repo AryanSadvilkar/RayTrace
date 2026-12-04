@@ -15,6 +15,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findLima } from '../src/lima.mjs';
+import { decodeWsl, findWslDistro, findWslDistroState, wslCommand } from '../src/windows-wsl.mjs';
 
 export const VM = process.env.RAYTRACE_VM || 'raytrace';
 const SANDBOX = /^rtp-[a-f0-9]{32}$/;
@@ -26,22 +27,47 @@ const LIST_TTL_MS = 4000;
 
 export const limactl = () => process.env.RAYTRACE_LIMACTL || findLima()?.binary || 'limactl';
 
-function run(args, { input } = {}) {
+function runProcess(binary, args, { input, wsl = false } = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(limactl(), args, { stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(binary, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: wsl });
     const out = []; const err = [];
     child.stdout.on('data', (chunk) => out.push(chunk));
     child.stderr.on('data', (chunk) => err.push(chunk));
     child.on('error', reject);
-    child.on('close', (code) => (code === 0 ? resolve(Buffer.concat(out).toString('utf8'))
-      : reject(new Error(Buffer.concat(err).toString('utf8').trim().split('\n').at(-1) || `limactl exited ${code}`))));
+    child.on('close', (code) => {
+      const stdout = wsl ? decodeWsl(Buffer.concat(out)) : Buffer.concat(out).toString('utf8');
+      const stderr = wsl ? decodeWsl(Buffer.concat(err)) : Buffer.concat(err).toString('utf8');
+      if (code === 0) resolve(stdout);
+      else reject(new Error(stderr.trim().split('\n').at(-1) || `${binary} exited ${code}`));
+    });
     child.stdin.end(input ?? '');
   });
 }
-const projects = (args, options) => run(['shell', '--workdir', '/', VM, 'sudo', 'python3', '/opt/raytace/projects.py', ...args], options);
+
+function wslDistro() {
+  return !process.env.RAYTRACE_LIMACTL && process.platform === 'win32' ? findWslDistro() : null;
+}
+
+const projects = (args, options) => {
+  const distro = wslDistro();
+  if (distro) {
+    return runProcess('wsl.exe', wslCommand(distro, ['python3', '/opt/raytace/projects.py', ...args]), { ...options, wsl: true });
+  }
+  return runProcess(limactl(), ['shell', '--workdir', '/', VM, 'sudo', 'python3', '/opt/raytace/projects.py', ...args], options);
+};
 
 async function vmRunning() {
-  const listed = await run(['list', '--format', '{{.Name}} {{.Status}}']);
+  const distro = wslDistro();
+  if (distro) {
+    if (findWslDistroState(distro) !== 'Running') return false;
+    try {
+      await runProcess('wsl.exe', wslCommand(distro, ['test', '-f', '/etc/raytace/cli-setup']), { wsl: true });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  const listed = await runProcess(limactl(), ['list', '--format', '{{.Name}} {{.Status}}']);
   return listed.split('\n').some((line) => line === `${VM} Running`);
 }
 

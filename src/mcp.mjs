@@ -22,7 +22,7 @@ import { accessToken, account, openUrl, startDeviceLogin } from './auth.mjs';
 import { call, hasApiKeyOverride } from './api.mjs';
 import { betaEnds, formatCreditDeadline } from './beta.mjs';
 import { findLima, LIMA_VERSION } from './lima.mjs';
-import { windowsWslAdvice } from './windows-wsl.mjs';
+import { findWslDistro, windowsWslAdvice } from './windows-wsl.mjs';
 import { isLocal, localSandboxes, promptsLink, registry, sandboxName } from './local-sandbox.mjs';
 import { install, paths } from './paths.mjs';
 import { openTerminal, shellQuote } from './terminal.mjs';
@@ -543,7 +543,8 @@ const output = (job) => readFileSync(job.log, 'utf8').split('\n').filter((line) 
 
 /** `agent`: the coding agent to open a terminal with once it is ready, or false for none. */
 async function createLocal(root, name, installLima, agent, step) {
-  if (process.platform === 'win32') {
+  const wslDistro = process.platform === 'win32' ? findWslDistro() : null;
+  if (process.platform === 'win32' && !wslDistro) {
     const wsl = windowsWslAdvice();
     throw new ToolError(`No local sandbox was created: native Windows cannot run the local sandbox VM (use a WSL2 Linux distribution or a cloud sandbox). ${wsl.detail} ${wsl.fix}`);
   }
@@ -551,7 +552,7 @@ async function createLocal(root, name, installLima, agent, step) {
   if (busy) throw new ToolError(`Local sandbox ${busy.name} is still being ${busy.kind === 'create' ? 'created' : 'changed'}; wait for it first (sandbox_status ${busy.name}).`);
   // Checked here, before the CLI starts: a quick answer for the common mistakes.
   name = sandboxName(name ? { name } : {}, root);
-  if (!findLima()?.binary && !installLima) {
+  if (!wslDistro && !findLima()?.binary && !installLima) {
     throw new ToolError(`No local sandbox was created: local sandboxes run in a Linux VM made with Lima (open source, Apache-2.0), which is not installed. `
       + `Ask the user whether to download Lima ${LIMA_VERSION} (about 25-40 MB, into ~/.raytrace/lima, no admin rights; the first sandbox then also downloads an Ubuntu image). `
       + 'If they agree, call create_sandbox again with local: true and install_lima: true. Or they can install Lima themselves: https://lima-vm.io/docs/installation/');
