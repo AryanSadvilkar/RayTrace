@@ -22,6 +22,7 @@ import { accessToken, account, openUrl, startDeviceLogin } from './auth.mjs';
 import { call, hasApiKeyOverride } from './api.mjs';
 import { betaEnds, formatCreditDeadline } from './beta.mjs';
 import { findLima, LIMA_VERSION } from './lima.mjs';
+import { windowsWslAdvice } from './windows-wsl.mjs';
 import { isLocal, localSandboxes, promptsLink, registry, sandboxName } from './local-sandbox.mjs';
 import { install, paths } from './paths.mjs';
 import { openTerminal, shellQuote } from './terminal.mjs';
@@ -541,6 +542,10 @@ const output = (job) => readFileSync(job.log, 'utf8').split('\n').filter((line) 
 
 /** `agent`: the coding agent to open a terminal with once it is ready, or false for none. */
 async function createLocal(root, name, installLima, agent, step, github = null) {
+  if (process.platform === 'win32') {
+    const wsl = windowsWslAdvice();
+    throw new ToolError(`No local sandbox was created: native Windows cannot run the local sandbox VM (use a WSL2 Linux distribution or a cloud sandbox). ${wsl.detail} ${wsl.fix}`);
+  }
   const busy = [...jobs.values()].find((job) => job.code === null);
   if (busy) throw new ToolError(`Local sandbox ${busy.name} is still being ${busy.kind === 'create' ? 'created' : 'changed'}; wait for it first (sandbox_status ${busy.name}).`);
   // Checked here, before the CLI starts: a quick answer for the common mistakes.

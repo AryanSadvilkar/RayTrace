@@ -7,7 +7,7 @@ import { type RequestMetric } from './request-metrics';
 export type Origin = { trace_id: string; exchange_id: string; name: string };
 
 export type EventKind = 'model' | 'search' | 'read' | 'edit' | 'test';
-export type TraceEvent = { kind: EventKind; title: string; detail: string; time: string; raw: string; exchange_id?: string; output_index?: number };
+export type TraceEvent = { kind: EventKind; title: string; detail: string; time: string; raw: string; exchange_id?: string; output_index?: number; fileClaims?: { path: string; observedSnapshots: number }[] };
 
 /** What kind of step a tool call was; 'unsure' is shown as "Not sure". */
 export type CallCategory = 'read' | 'search' | 'write' | 'edit' | 'delete' | 'run' | 'test' | 'build' | 'git' | 'web' | 'plan' | 'delegate' | 'unsure';

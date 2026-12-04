@@ -22,9 +22,10 @@ Windows:
 - Lima itself has no native Windows build. On Windows it is used inside
   WSL2, which is exactly the first path below.
 
-So on native Windows, `raytrace doctor` says local sandboxes are
-experimental and the Lima check fails. That is expected, not a broken
-install.
+On native Windows, `raytrace doctor` and local sandbox creation report that
+the VM is unavailable and offer a WSL2 or cloud path. Doctor also checks for
+a usable WSL distribution: Docker Desktop's internal distribution alone is
+not a user Linux environment for running RayTrace.
 
 ## Path 1: local sandboxes inside WSL2
 

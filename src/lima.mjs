@@ -17,6 +17,7 @@ import { totalmem } from 'node:os';
 import { join } from 'node:path';
 import { paths } from './paths.mjs';
 import { portInUse } from './proxy-process.mjs';
+import { windowsWslAdvice } from './windows-wsl.mjs';
 
 export const LIMA_VERSION = '2.2.1';
 // Lima's release archives for each host, and their SHA-256 from the release's SHA256SUMS.
@@ -51,6 +52,17 @@ export function findLima() {
 }
 
 export const canDownload = () => Boolean(RELEASES[`${process.platform}-${process.arch}`]);
+/** Reads a Lima archive and reports interrupted downloads clearly. */
+export async function readLimaArchive(response) {
+  try {
+    return Buffer.from(await response.arrayBuffer());
+  } catch (error) {
+    throw new Error(
+      `Could not download Lima (${error.message}). Check your connection, or install Lima yourself: https://lima-vm.io/docs/installation/`,
+      { cause: error },
+    );
+  }
+}
 
 /** Lima's release for this machine, downloaded, checked and unpacked into ~/.raytrace/lima. */
 export async function downloadLima(say) {
@@ -62,7 +74,7 @@ export async function downloadLima(say) {
     throw new Error(`Could not download Lima (${error.message}). Check your connection, or install Lima yourself: https://lima-vm.io/docs/installation/`);
   }
   if (!response.ok) throw new Error(`Could not download Lima: HTTP ${response.status} from ${url}`);
-  const archive = Buffer.from(await response.arrayBuffer());
+    const archive = await readLimaArchive(response);
   if (createHash('sha256').update(archive).digest('hex') !== sha256) {
     throw new Error(`The Lima download did not match its pinned checksum, so it was not used. Install Lima yourself: https://lima-vm.io/docs/installation/`);
   }
@@ -107,7 +119,11 @@ export async function checks({ vmRunning = false, runInVm = null } = {}) {
   const row = (ok, label, detail, fix) => rows.push({ ok, label, detail, fix });
   const platform = process.platform;
 
-  if (platform === 'win32') row(null, 'platform', 'Windows: local sandboxes are experimental here (Lima on Windows is); the workable paths are WSL2 and cloud sandboxes: https://github.com/Godcreatebugs/raytrace-cli/blob/main/docs/windows.md');
+  if (platform === 'win32') {
+    const wsl = windowsWslAdvice();
+    row(false, 'platform', 'Native Windows cannot run the local sandbox VM; use a WSL2 Linux distribution or a cloud sandbox.', wsl.fix);
+    row(null, 'wsl', wsl.detail, wsl.fix);
+  }
   else if (platform !== 'darwin' && platform !== 'linux') row(false, 'platform', `${platform} is not supported for local sandboxes`);
 
   const lima = findLima();

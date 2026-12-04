@@ -171,7 +171,7 @@ test('raytrace export --format html writes a recorded trace from the evidence st
 
   // Formats are case-insensitive, like the other two.
   assert.match(await exportCommand(turnId, { format: 'HTML', output: join(tempDir, 'upper.html') }), /^<!DOCTYPE html>/);
-  await assert.rejects(() => exportCommand(turnId, { format: 'pdf' }), /Expected 'markdown', 'json' or 'html'/);
+  await assert.rejects(() => exportCommand(turnId, { format: 'pdf' }), /Expected 'markdown', 'json', 'html' or 'otlp'/);
 });
 
 test('readTraces lists each call\'s network destinations from host-observed facts', async () => {

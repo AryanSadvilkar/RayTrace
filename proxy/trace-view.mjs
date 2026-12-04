@@ -12,6 +12,7 @@ import { latestSessionRows, promptAsWritten } from './prompt-traces.mjs';
 import { omitToolChunkIds, toolResultStatus, TOOL_RESULT_KINDS } from './tool-metadata.mjs';
 import { requestMetrics } from './request-metrics.mjs';
 import { describeCommand } from './exec-narrative.mjs';
+import { checkFileClaims } from './file-claims.mjs';
 
 function shortened(value, limit = 104) { const text = typeof value === 'string' ? value : JSON.stringify(value ?? ''); return text.length > limit ? `${text.slice(0, limit - 1)}…` : text; }
 function toolKind(name) { const lower = name.toLowerCase(); return /search|rg|grep/.test(lower) ? 'search' : /read|open|cat|list/.test(lower) ? 'read' : /write|edit|patch|apply/.test(lower) ? 'edit' : 'test'; }
@@ -75,7 +76,7 @@ export function splitExchange(row, replayReason = () => undefined) {
   steps.push(event('model', `Exchange complete · ${row.response?.status || 'unknown'}`, `${row.request?.bytes || 0} B sent · ${row.response?.bytes || 0} B received`, completed, { response_status: response.status ?? null, http_status: row.response?.status ?? null, request_bytes: row.request?.bytes || 0, response_bytes: row.response?.bytes || 0, response_reasoning: response.reasoning ?? null }));
   return steps;
 }
-export async function readTraces(db, { includeHistory = false, evidence = true, replayReason = () => undefined, turnId = null } = {}) {
+export async function readTraces(db, { includeHistory = false, evidence = true, replayReason = () => undefined, turnId = null, includeActivity = false } = {}) {
   let rows = (turnId && db?.turnExchanges ? await db.turnExchanges(turnId) : await db.exchangeRows({ history: includeHistory })).map(omitToolChunkIds);
   const truncated=Boolean(turnId && rows.length>2000);
   if(turnId) rows=rows.slice(0,2000);
@@ -401,8 +402,23 @@ export async function readTraces(db, { includeHistory = false, evidence = true, 
         network: [...new Set((activityFacts.get(origin.call_id) ?? [])
           .filter((fact) => (fact.kind === 'network' || fact.kind === 'dns') && fact.subject)
           .map((fact) => String(fact.subject)))],
+        ...(includeActivity ? { activity: activityFacts.get(origin.call_id) ?? [] } : {}),
       };
     });
+    // Compare only with snapshots from earlier calls; later edits cannot
+    // corroborate a claim the model already made.
+    const preceding = [];
+    for (const step of trace.events) {
+      if (step.title.startsWith('Tool call:')) {
+        const call = trace.callVerifications.find((entry) => entry.exchange_id === step.exchange_id && entry.output_index === step.output_index);
+        if (call?.snapshot) preceding.push({ exchangeId: step.exchange_id, snapshot: call.snapshot });
+      } else if (step.title === 'Model answer') {
+        let raw; try { raw = JSON.parse(step.raw); } catch { continue; }
+        const warnings = checkFileClaims(extractText(raw), preceding.filter((entry) => entry.exchangeId !== step.exchange_id &&
+          Number.isFinite(Date.parse(entry.snapshot.taken_at)) && Date.parse(entry.snapshot.taken_at) <= Date.parse(step.time)).map((entry) => entry.snapshot));
+        if (warnings.length) step.fileClaims = warnings;
+      }
+    }
   }
 
   // Codex requests include a large tool schema. Return recent traces only so the

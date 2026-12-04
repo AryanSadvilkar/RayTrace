@@ -184,7 +184,7 @@ test('isolated Edit (no Bash) is verified=true from file fact without kernel_con
     ),
   };
 
-  const [trace] = await readTraces(dbWithFacts, { includeHistory: true });
+  const [trace] = await readTraces(dbWithFacts, { includeHistory: true, includeActivity: true });
   const readCall = trace.callVerifications.find((c) => c.call_id === 'toolu_read_1');
   const editCall = trace.callVerifications.find((c) => c.call_id === 'toolu_edit_1');
 
@@ -194,6 +194,7 @@ test('isolated Edit (no Bash) is verified=true from file fact without kernel_con
   assert.equal(editCall.source, 'file_fact');
   assert.equal(editCall.match_basis, 'tool_report');
   assert.equal(editCall.tier, 'corroborated');
+  assert.equal(editCall.activity[0].subject, 'slugify.py');
 
   assert.equal(readCall.verified, false);
   assert.equal(readCall.kernel_confirmed, false);
