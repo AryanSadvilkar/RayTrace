@@ -153,6 +153,17 @@ When you destroy a sandbox, you're asked what to do with its logs:
 cloud, `raytrace upload logs --sandbox my-box` sends them to
 [app.raytracer.si](https://app.raytracer.si) (needs a sign-in).
 
+### Connect GitHub (local sandboxes)
+
+Local sandboxes can clone, fetch, push work branches, and open pull requests without placing your GitHub token inside the container. Sign in on the host with `gh auth login` (or set `GH_TOKEN`), then create or attach repositories:
+
+```sh
+raytrace sandbox create --local --connect          # attach origin & clone into /workspace
+raytrace sandbox repos my-box --add owner/name     # attach read/write (or owner/name:read)
+```
+
+RayTrace configures `/etc/gitconfig` in the sandbox so `git fetch`, `git pull`, and `git push` route through the host relay (`proxy/github-relay.mjs`), enforcing pushes only to `raytrace/<id>/...`, blocking ref deletions and Playground forks, and recording every operation (including blocked pushes) in the dashboard. See [External service access](docs/external-services.md).
+
 ### How it works
 
 - **Isolation:** each sandbox is a Docker container under

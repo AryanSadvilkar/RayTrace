@@ -21,7 +21,19 @@ import { betaEnds, betaStatus, formatCreditDeadline } from './beta.mjs';
 import { ask, confirm, interactive } from './prompt.mjs';
 import * as local from './local-sandbox.mjs';
 import { AGENTS } from './agents.mjs';
-import { ACCOUNT_URL, connectScript, githubRepo, localRepo, pushPrefix } from './github.mjs';
+import {
+  ACCOUNT_URL,
+  connectScript,
+  githubRepo,
+  localRepo,
+  normalizeRepoEntry,
+  parseRepoSpec,
+  pushPrefix,
+  repoNameOf,
+  serializeRepos,
+} from './github.mjs';
+
+export { parseRepoSpec, repoNameOf };
 
 const say = (line = '') => console.log(line);
 
@@ -325,38 +337,6 @@ function hereFor(repo) {
   return here.repo && here.repo.toLowerCase() === repo.toLowerCase() ? { commit: here.commit, ref: here.ref } : {};
 }
 
-/** Extracts the `owner/name` string from either a bare string or `{ repo, mode }` object. */
-export function repoNameOf(entry) {
-  if (typeof entry === 'string') return entry;
-  if (entry && typeof entry === 'object' && typeof entry.repo === 'string') return entry.repo;
-  return '';
-}
-
-/** Normalizes an attached repo entry into `{ repo, mode }`. */
-function normalizeRepoEntry(entry) {
-  if (typeof entry === 'string') return { repo: entry, mode: 'write' };
-  return { repo: entry.repo, mode: entry.mode === 'read' ? 'read' : 'write' };
-}
-
-/** Parses `owner/name`, `owner/name:read`, `owner/name:write`, or a GitHub URL. */
-export function parseRepoSpec(spec) {
-  const raw = String(spec ?? '').trim();
-  const modeMatch = raw.match(/^(.*):(read|write)$/i);
-  if (modeMatch) {
-    const repo = githubRepo(modeMatch[1]);
-    if (repo) return { repo, mode: modeMatch[2].toLowerCase() };
-  }
-  const repo = githubRepo(raw);
-  if (!repo) throw new Error(`Not a GitHub repository: ${spec} (use owner/name or owner/name:read)`);
-  return { repo, mode: 'write' };
-}
-
-/** Emits bare strings when all repos are write (back-compat), or `{ repo, mode }` objects when any is read-only. */
-function serializeRepos(entries) {
-  const hasRead = entries.some((e) => e.mode === 'read');
-  return hasRead ? entries.map(({ repo, mode }) => ({ repo, mode })) : entries.map(({ repo }) => repo);
-}
-
 /** Attaches `repo` to a cloud sandbox (keeping what is attached), then makes its /workspace a clone of it.
  * Says what was done: "/workspace ... is a clone of ... on branch ...", or why it was left as it was. */
 export async function connectRepo(id, repoSpec, { ref, commit } = {}) {
@@ -380,7 +360,9 @@ const pushRule = (id) => `Agents in it push only to ${pushPrefix(id)}<branch>; a
 
 /** `raytrace sandbox repos [id] [--add owner/name[:read|write] ...] [--remove owner/name ...] [--connect]` */
 export async function repos(id, flags = {}) {
-  if (flags.local || (id && local.isLocal(id))) throw new Error('GitHub repositories attach to cloud sandboxes only.');
+  if (flags.local || (id && local.isLocal(id)) || (!id && Object.keys(local.registry()).length && !account())) {
+    return local.repos(id, flags);
+  }
   const add = (flags.add || []).map(parseRepoSpec);
   const remove = (flags.remove || []).map((raw) => {
     const parsed = parseRepoSpec(raw);
@@ -532,7 +514,6 @@ export async function create(flags) {
   }
   const masterRef = flags['from-master'] || null;
   if (flags.repo && !flags.connect) throw new Error('--repo names the GitHub repository to connect to: use it with --connect.');
-  if (flags.connect && flags.local) throw new Error('GitHub repositories connect to cloud sandboxes only.');
   if (flags['env-profile'] && flags.local) throw new Error('Env profiles require a hosted RayTrace account and apply to cloud sandboxes only; omit --local.');
   if (masterRef && flags.local) throw new Error('Master sandboxes require a hosted RayTrace account and apply to cloud sandboxes only; omit --local.');
   const model = modelFields(flags);
@@ -558,7 +539,7 @@ export async function create(flags) {
   if (flags.local) await local.preflight(flags, { confirm, interactive });
   const project = root ? listProject(root) : null;
   // The same files, packed the same way, as a cloud sandbox gets: only the copy stays here.
-  if (flags.local) return local.create(localName, { root, ...project, archive: await pack(root, project.files) });
+  if (flags.local) return local.create(localName, { root, ...project, archive: await pack(root, project.files), connect: connecting });
 
   // A local sandbox never uses the beta grant.
   const { plan, beta } = await creditPlan();

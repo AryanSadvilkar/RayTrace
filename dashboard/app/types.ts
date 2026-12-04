@@ -160,6 +160,21 @@ export type AttributionState = { status: 'loading' } | { status: 'ready'; attrib
  * two stay in lockstep instead of each re-deriving it slightly differently. */
 export type TraceBlock = { exchangeId: string; number: number; completion?: TraceEvent; items: { event: TraceEvent; index: number }[] };
 
+export type ExternalAccessEvent = {
+  id: string;
+  sandboxId?: string;
+  service: string;
+  operation: string;
+  repo: string | null;
+  refs: string[];
+  allowed: boolean;
+  reason: string | null;
+  prUrl: string | null;
+  httpStatus?: number | null;
+  occurredAtMs?: number;
+  timestamp: string;
+};
+
 export type Trace = {
   promptRaw?:string;
   captureComplete?:boolean;
@@ -180,6 +195,7 @@ export type Trace = {
   events: TraceEvent[];
   evidence: ContextItem[];
   callVerifications?: CallVerification[];
+  externalAccess?: ExternalAccessEvent[];
 };
 
 /** One piece of context sent into a model request (a message, instructions,

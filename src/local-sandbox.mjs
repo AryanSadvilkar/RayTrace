@@ -22,6 +22,17 @@ import { ensureToken } from '../proxy/local-token.mjs';
 import { viewerTokenFor } from '../proxy/request-policy.mjs';
 import { LIMA_VERSION, canDownload, checks, downloadLima, findLima } from './lima.mjs';
 import { maybeStarPrompt } from './star.mjs';
+import {
+  buildSandboxGitConfig,
+  connectScript,
+  localRepo,
+  normalizeRepoEntry,
+  parseRepoSpec,
+  pushPrefix,
+  serializeRepos,
+} from './github.mjs';
+
+export { buildSandboxGitConfig };
 
 const say = (line = '') => console.log(line);
 const VM = 'raytrace';
@@ -222,7 +233,7 @@ export function sandboxName(flags, root) {
   return name;
 }
 
-export async function create(name, { root, files, skipped, total, archive }) {
+export async function create(name, { root, files, skipped, total, archive, connect = null }) {
   ensureVm();
   const id = `rtp-${randomBytes(16).toString('hex')}`;
   const token = randomBytes(32).toString('base64url');
@@ -230,14 +241,30 @@ export async function create(name, { root, files, skipped, total, archive }) {
   if (skipped.length) say(`Left out (${skipped.length}): ${skipped.slice(0, 8).join(', ')}${skipped.length > 8 ? ', ...' : ''}`);
   projects(['create', id, '--archive', '-'], { input: archive });
   // Recorded before anything else can fail, so destroy can always find it.
-  save({ ...registry(), [id]: { name, root, token, created: new Date().toISOString() } });
+  const record = { name, root, token, created: new Date().toISOString(), ...(connect ? { repos: [connect.repo] } : {}) };
+  save({ ...registry(), [id]: record });
   projects(['start', id]);
   projects(['enable-claude', id], { input: readFileSync(HOOK) });
   projects(['set-token', id], { input: token });
+  if (connect) syncGitConfig(id, record);
   await ensureBridge();
   say(`\nLocal sandbox ${name} (${id}) is running.`);
+  let notConnected = null;
+  if (connect) {
+    say(`Connecting it to GitHub: ${connect.repo}...`);
+    try {
+      const msg = execConnectScript(id, connect);
+      say(`${msg} ${localPushRule(id)}`);
+    } catch (error) {
+      notConnected = error;
+    }
+  }
   say('Claude Code sessions in it go to your local dashboard; commands, files and connections are recorded in the VM.');
   say(`Open it:  raytrace connect ${name}`);
+  if (notConnected) {
+    throw new Error(`${name} (${id}) was created, but not connected to GitHub: ${notConnected.message}\n`
+      + `Try again: raytrace sandbox repos ${name} --add ${connect.repo} --connect`);
+  }
 }
 
 /** Derives a unique local sandbox name when branching without an explicit `--name`. */
@@ -340,11 +367,101 @@ export async function list() {
   if (!running) say(`\nThe RayTrace VM is stopped; \`raytrace sandbox start <name>\` starts it.`);
 }
 
+const localPushRule = (id) => `Agents in it push only to ${pushPrefix(id)}<branch>; any other branch, main included, is refused.`;
+
+function syncGitConfig(id, box) {
+  const content = buildSandboxGitConfig({ token: box?.token, repos: box?.repos ?? [] });
+  projects(['set-gitconfig', id], { input: content });
+}
+
+function execConnectScript(id, { repo, ref, commit }) {
+  const script = connectScript({ repo, sandboxId: id, ref, commit });
+  const raw = projects(['exec', id], {
+    input: JSON.stringify({ argv: ['sh', '-c', script], cwd: '/workspace', mode: 'capture', timeout_seconds: 300 }),
+  }).stdout;
+  const outcome = JSON.parse(raw.trim().split('\n').at(-1) || '{}');
+  if (outcome.exit_code !== 0) {
+    throw new Error(String(outcome.output || (outcome.timed_out ? 'git setup timed out' : 'git setup failed')).trim());
+  }
+  const branch = String(outcome.output ?? '').match(/on branch (\S+)\./)?.[1];
+  return branch
+    ? `/workspace in ${id} is a clone of ${repo} on branch ${branch}.`
+    : `${repo} is attached to ${id}. ${String(outcome.output ?? '').trim().replace(/^RayTrace: /, '')}`.trim();
+}
+
+function isVmRunningQuick() {
+  try { return Boolean(findLima()?.binary) && vmStatus() === 'Running'; } catch { return false; }
+}
+
+function hereForLocal(repo, cwd = process.cwd()) {
+  try {
+    const top = spawnSync('git', ['-C', cwd, 'rev-parse', '--show-toplevel'], { encoding: 'utf8' });
+    if (top.status !== 0) return {};
+    const here = localRepo(top.stdout.trim());
+    return here.repo && here.repo.toLowerCase() === repo.toLowerCase() ? { commit: here.commit, ref: here.ref } : {};
+  } catch { return {}; }
+}
+
+/** `raytrace sandbox repos [id] [--add owner/name[:read|write] ...] [--remove owner/name ...] [--connect]` for local sandboxes. */
+export async function repos(ref, flags = {}) {
+  const add = (flags.add || []).map(parseRepoSpec);
+  const remove = (flags.remove || []).map((raw) => parseRepoSpec(raw).repo);
+  if (flags.connect && (add.length !== 1 || remove.length)) {
+    throw new Error('--connect makes /workspace a clone of one repository: give it exactly one --add owner/name.');
+  }
+  const targetId = pickId(ref);
+  const boxes = registry();
+  const box = boxes[targetId];
+  const current = (box.repos || []).map(normalizeRepoEntry).filter((entry) => entry.repo);
+
+  if (flags.connect) {
+    const entry = add[0];
+    const idx = current.findIndex((existing) => existing.repo.toLowerCase() === entry.repo.toLowerCase());
+    const nextRepos = idx >= 0
+      ? current.map((e, i) => (i === idx ? { repo: e.repo, mode: entry.mode } : e))
+      : [...current, entry];
+    box.repos = serializeRepos(nextRepos);
+    save({ ...boxes, [targetId]: box });
+    ensureVm();
+    startWithHook(targetId);
+    syncGitConfig(targetId, box);
+    await ensureBridge();
+    say(execConnectScript(targetId, { repo: entry.repo, ...hereForLocal(entry.repo) }));
+  } else if (add.length || remove.length) {
+    const removeSet = new Set(remove.map((r) => r.toLowerCase()));
+    const merged = current.filter((entry) => !removeSet.has(entry.repo.toLowerCase()));
+    for (const entry of add) {
+      const idx = merged.findIndex((existing) => existing.repo.toLowerCase() === entry.repo.toLowerCase());
+      if (idx >= 0) merged[idx] = { repo: merged[idx].repo, mode: entry.mode };
+      else merged.push(entry);
+    }
+    box.repos = serializeRepos(merged);
+    save({ ...boxes, [targetId]: box });
+    if (isVmRunningQuick()) {
+      try { syncGitConfig(targetId, box); } catch { /* applied on next start */ }
+    }
+  }
+
+  const list = registry()[targetId]?.repos || [];
+  if (!list.length) {
+    say(`No GitHub repositories attached to ${targetId}. Attach one: raytrace sandbox repos ${targetId} --add owner/name`);
+    return;
+  }
+  say(`GitHub repositories ${targetId} may open:`);
+  for (const entry of list) {
+    if (typeof entry === 'string') say(`  ${entry}`);
+    else if (entry && typeof entry === 'object') say(`  ${entry.repo}${entry.mode === 'read' ? '  (read-only)' : ''}`);
+  }
+  say(localPushRule(targetId));
+}
+
 /** Starts a sandbox and gives it this version's hook: the VM keeps the copy
  * the sandbox was created with, which a newer RayTrace has since changed. */
 function startWithHook(id) {
   projects(['start', id]);
   projects(['enable-claude', id], { input: readFileSync(HOOK) });
+  const box = registry()[id];
+  if (box?.repos?.length) syncGitConfig(id, box);
 }
 
 export async function start(id) {

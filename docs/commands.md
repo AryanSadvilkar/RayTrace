@@ -88,7 +88,7 @@ raytrace sandbox create --from <parent-id> [--local] [--name <name>] \
 | `raytrace sandbox stop [id]` | Stop a running sandbox while keeping its files. |
 | `raytrace sandbox keep-alive [id]` | Pause cloud idle auto-stop for 60 minutes. |
 | `raytrace sandbox destroy [id] [--yes] [--keep-traces \| --delete-logs \| --keep-logs]` | Delete a sandbox. On paid cloud plans, `--keep-traces` retains recorded traces until your retention date; locally, `--keep-logs` archives logs to `~/.raytrace/archive/`. |
-| `raytrace sandbox repos [id] [--add owner/name[:read\|write] ...] [--remove owner/name ...] [--connect]` | View or update attached GitHub repositories on a cloud sandbox. `--connect` with one `--add` clones it into `/workspace`. |
+| `raytrace sandbox repos [id] [--local] [--add owner/name[:read\|write] ...] [--remove owner/name ...] [--connect]` | View or update attached GitHub repositories on a cloud or local sandbox. `--connect` with one `--add` clones it into `/workspace`. See [External service access](external-services.md). |
 | `raytrace sandbox env-profile [id] [<profile> \| --detach]` | View, attach, or detach an Env Profile on a live cloud sandbox. |
 | `raytrace sandbox files <name> [--restrict <path>] [--report <path>] [--clear <path>]` | View or update file guardrails on a local sandbox (cloud guardrails are configured in the dashboard's **Initial scan**). |
 

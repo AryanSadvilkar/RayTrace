@@ -427,5 +427,47 @@ export async function readTraces(db, { includeHistory = false, evidence = true, 
     trace.captureHealth=await db.captureHealth?.(trace.sandboxId ?? trace.id,
     {since:Date.parse(trace.startedAt),until:Date.parse(trace.endedAt)});
   }
+  const sandboxIds = [...new Set(result.map((trace) => trace.sandboxId).filter(Boolean))];
+  if (sandboxIds.length && (db?.externalAccessForSandboxes || db?.externalAccessEvents)) {
+    const bySandbox = db.externalAccessForSandboxes
+      ? await db.externalAccessForSandboxes(sandboxIds)
+      : new Map(await Promise.all(sandboxIds.map(async (sid) => [sid, await db.externalAccessEvents({ sandboxId: sid, order: 'asc' })])));
+    const tracesBySandbox = new Map();
+    for (const trace of result) {
+      if (!trace.sandboxId) continue;
+      const list = tracesBySandbox.get(trace.sandboxId) ?? [];
+      list.push(trace);
+      tracesBySandbox.set(trace.sandboxId, list);
+    }
+    for (const [sid, sandboxTraces] of tracesBySandbox) {
+      const events = bySandbox.get(sid) ?? [];
+      if (!events.length) continue;
+      const chronological = [...sandboxTraces].sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt));
+      for (let i = 0; i < chronological.length; i += 1) {
+        const current = chronological[i];
+        const next = chronological[i + 1];
+        const startMs = Date.parse(current.startedAt);
+        const nextMs = next ? Date.parse(next.startedAt) : Infinity;
+        const matched = events.filter((ev) => {
+          const ts = Number.isFinite(ev.occurredAtMs) ? ev.occurredAtMs : Date.parse(ev.timestamp ?? '');
+          if (!Number.isFinite(ts) || !Number.isFinite(startMs)) return i === 0;
+          if (i === 0 && ts < startMs - 5000) return true;
+          return ts >= startMs - 5000 && ts < nextMs - 5000;
+        });
+        current.externalAccess = matched.map(({ id, service, operation, repo, refs, allowed, reason, prUrl, httpStatus, timestamp }) => ({
+          id,
+          service,
+          operation,
+          repo: repo ?? null,
+          refs: Array.isArray(refs) ? refs : [],
+          allowed: Boolean(allowed),
+          reason: reason ?? null,
+          prUrl: prUrl ?? null,
+          httpStatus: httpStatus ?? null,
+          timestamp,
+        }));
+      }
+    }
+  }
   return result;
 }

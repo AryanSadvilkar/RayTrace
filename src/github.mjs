@@ -57,6 +57,59 @@ export function connectScript({ repo, sandboxId, ref = undefined, commit = undef
   ].join('\n');
 }
 
+/** Extracts the `owner/name` string from either a bare string or `{ repo, mode }` object. */
+export function repoNameOf(entry) {
+  if (typeof entry === 'string') return entry;
+  if (entry && typeof entry === 'object' && typeof entry.repo === 'string') return entry.repo;
+  return '';
+}
+
+/** Normalizes an attached repo entry into `{ repo, mode }`. */
+export function normalizeRepoEntry(entry) {
+  if (typeof entry === 'string') return { repo: entry.trim(), mode: 'write' };
+  return { repo: String(entry?.repo ?? '').trim(), mode: entry?.mode === 'read' ? 'read' : 'write' };
+}
+
+/** Parses `owner/name`, `owner/name:read`, `owner/name:write`, or a GitHub URL. */
+export function parseRepoSpec(spec) {
+  const raw = String(spec ?? '').trim();
+  const modeMatch = raw.match(/^(.*):(read|write)$/i);
+  if (modeMatch) {
+    const repo = githubRepo(modeMatch[1]);
+    if (repo) return { repo, mode: modeMatch[2].toLowerCase() };
+  }
+  const repo = githubRepo(raw);
+  if (!repo) throw new Error(`Not a GitHub repository: ${spec} (use owner/name or owner/name:read)`);
+  return { repo, mode: 'write' };
+}
+
+/** Emits bare strings when all repos are write (back-compat), or `{ repo, mode }` objects when any is read-only. */
+export function serializeRepos(entries) {
+  const hasRead = entries.some((e) => e.mode === 'read');
+  return hasRead ? entries.map(({ repo, mode }) => ({ repo, mode })) : entries.map(({ repo }) => repo);
+}
+
+/**
+ * Generates `/etc/gitconfig` contents for a local sandbox so `git fetch`,
+ * `git pull`, and `git push` route through the host GitHub relay when
+ * repositories are attached. Returns empty string when no repos are attached.
+ */
+export function buildSandboxGitConfig({ relayBaseUrl = '__RAYTRACE_BRIDGE__/raytace/github', token = null, repos = [], forkId = null } = {}) {
+  const list = Array.isArray(repos) ? repos.map(normalizeRepoEntry).filter((entry) => entry.repo) : [];
+  if (!list.length) return '';
+  const base = String(relayBaseUrl).replace(/\/+$/, '');
+  const lines = [
+    `[url "${base}/"]`,
+    '\tinsteadOf = https://github.com/',
+    '\tinsteadOf = git@github.com:',
+    '\tinsteadOf = ssh://git@github.com/',
+    `[http "${base}/"]`,
+    ...(token ? [`\textraHeader = x-raytace-sandbox-token: ${token}`] : []),
+    ...(forkId ? [`\textraHeader = x-raytace-fork-id: ${forkId}`] : []),
+  ];
+  return `${lines.join('\n')}\n`;
+}
+
 const git = (root, ...args) => {
   const done = spawnSync('git', ['-C', root, ...args], { encoding: 'utf8' });
   return done.status === 0 ? done.stdout.trim() : null;

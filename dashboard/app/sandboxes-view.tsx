@@ -12,6 +12,8 @@ import { api } from './api';
 import { ArrowRight, ScanSearch, Server } from 'lucide-react';
 import { NewSandbox } from './new-sandbox';
 import { CopyButton } from './copy-button';
+import { type ExternalAccessEvent, loadExternalAccess } from './file-scan';
+import { ExternalAccessPanel } from './sandbox-activity';
 import { type Trace } from './types';
 
 
@@ -35,6 +37,7 @@ type Sandbox = {
   parent_sandbox_name?: string | null;
   parent_turn_id?: string | null;
   branched_at?: number | string | null;
+  repos?: (string | { repo: string; mode?: string })[];
 };
 
 const firstLine = (text: string) => text.split('\n').find((line) => line.trim())?.trim() ?? '(empty prompt)';
@@ -78,6 +81,17 @@ export function SandboxesView({ traces, selectedId, onSelect, onOpenTrace, onOpe
   const [branchError, setBranchError] = useState('');
   // Bumped to list again at once, after a sandbox is created or branched here.
   const [listed, setListed] = useState(0);
+  const [externalAccess, setExternalAccess] = useState<ExternalAccessEvent[]>([]);
+  useEffect(() => {
+    setExternalAccess([]);
+    if (!selectedId || !/^rtp-[a-f0-9]{32}$/.test(selectedId)) return;
+    let closed = false;
+    const controller = new AbortController();
+    void loadExternalAccess(selectedId, undefined, undefined, controller.signal)
+      .then((res) => { if (!closed) setExternalAccess(res.events ?? []); })
+      .catch(() => { if (!closed) setExternalAccess([]); });
+    return () => { closed = true; controller.abort(); };
+  }, [selectedId]);
   const canCreate = Boolean(api().createSandbox);
   const canBranch = Boolean(api().branchSandbox);
 
@@ -231,6 +245,16 @@ export function SandboxesView({ traces, selectedId, onSelect, onOpenTrace, onOpe
                   <dt>Recording</dt><dd>{box.transcripts === false ? 'Commands only (no Claude Code transcripts)' : 'Commands and Claude Code transcripts'}</dd>
                   {onOpenScan && box.scan?.by_level && <><dt>Initial scan</dt><dd>{box.scan.files} files, {(box.scan.by_level['4'] ?? 0) + (box.scan.by_level['5'] ?? 0)} at level 4 or 5{' '}
                     <button type="button" className="link-button" onClick={() => onOpenScan(box.id)}><ScanSearch size={11} /> Open the scan</button></dd></>}
+                  {box.repos && box.repos.length > 0 && <>
+                    <dt>GitHub repos</dt>
+                    <dd style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                      {box.repos.map((entry) => {
+                        const name = typeof entry === 'string' ? entry : entry.repo;
+                        const ro = typeof entry === 'object' && entry.mode === 'read';
+                        return <code key={name}>{name}{ro ? ' (read-only)' : ''}</code>;
+                      })}
+                    </dd>
+                  </>}
                 </dl>
                 {canBranch && box.status !== 'deleted' && box.on_host && (
                   <div className="rt-actions" style={{ margin: '10px 0', display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
@@ -254,6 +278,7 @@ export function SandboxesView({ traces, selectedId, onSelect, onOpenTrace, onOpe
                 {box.host !== 'lima' && box.status !== 'deleted' && box.on_host && <p className="rt-foot">Run it in a terminal to open this sandbox, then start <code>claude</code> or <code>codex</code> there.
                   Needs the RayTrace CLI, signed in as this account: <code>npm install -g @raytrace-cli/cli@latest</code>.
                   On CLI 0.2 the command is <code>raytrace sandbox shell {box.id}</code>.</p>}
+                {externalAccess.length > 0 && <ExternalAccessPanel events={externalAccess} />}
                 <h3>History</h3>
                 {!prompts.length && <p className="rt-muted">No prompts recorded in this sandbox yet.</p>}
                 {prompts.length > 0 && <ol className="rt-history">

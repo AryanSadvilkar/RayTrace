@@ -49,7 +49,7 @@ const exit = (event_id, pid, startNs, exit_code, ms) => ({ event_id, kind: 'proc
 
 test('a fresh store is a current-version evidence database', () => withStore((store) => {
   assert.equal(one(store, 'PRAGMA user_version').user_version, SCHEMA_VERSION);
-  assert.equal(one(store, "SELECT count(*) n FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'").n, 35);
+  assert.equal(one(store, "SELECT count(*) n FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'").n, 36);
 }));
 
 test('looking up a turn by one of its exchange IDs returns the complete turn', () => withStore((store) => {

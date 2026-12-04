@@ -8,7 +8,7 @@ import { LoadingState } from './loading-state';
 // says what it rests on. Nothing here is the agent's own report.
 import { useEffect, useState } from 'react';
 import { ArrowRight } from 'lucide-react';
-import { type Activity, type Certainty, type FileFact, type NetworkFact, type PackageFact, loadActivity } from './file-scan';
+import { type Activity, type Certainty, type ExternalAccessEvent, type FileFact, type NetworkFact, type PackageFact, loadActivity } from './file-scan';
 
 type Step = { trace: string; call: string } | null;
 
@@ -33,6 +33,52 @@ const OUTCOME_WORDS: Record<string, [string, string]> = {
   listening: ['listening', 'The program accepts connections here. Nothing outside the sandbox network is routed to it.'],
 };
 const when = (seconds: number) => new Date(seconds * 1000).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', second: '2-digit' });
+const whenIso = (iso: string) => {
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? when(ms / 1000) : iso;
+};
+const safeHttpUrl = (value: string | null) => (value && /^https?:\/\//i.test(value) ? value : null);
+const OPERATION_LABELS: Record<string, string> = {
+  info_refs: 'Discover refs',
+  fetch: 'Fetch / clone',
+  push: 'Push',
+  create_pr: 'Create PR',
+};
+
+export function ExternalAccessPanel({ events, emptyLabel = 'No external service operations recorded.' }: {
+  events: ExternalAccessEvent[];
+  emptyLabel?: string;
+}) {
+  const blockedCount = events.filter((ev) => !ev.allowed).length;
+  return <>
+    <div className="rt-list-head">
+      <span>EXTERNAL ACCESS</span>
+      <small>
+        {events.length} operation{events.length === 1 ? '' : 's'}
+        {blockedCount > 0 ? <> · <span className="exec-fail">{blockedCount} blocked</span></> : null}
+      </small>
+    </div>
+    {!events.length ? <p className="rt-empty">{emptyLabel}</p> :
+      <div className="rt-table-wrap"><table className="rt-table rt-scan">
+        <thead><tr><th>When</th><th>Service</th><th>Operation</th><th>Repository</th><th>Refs</th><th>Result</th></tr></thead>
+        <tbody>{events.map((ev) => {
+          const link = safeHttpUrl(ev.prUrl);
+          return <tr key={ev.id} className={ev.allowed ? undefined : 'rt-fact-refused'}>
+            <td><time title={ev.timestamp}>{whenIso(ev.timestamp)}</time></td>
+            <td><code>{ev.service}</code></td>
+            <td>{OPERATION_LABELS[ev.operation] ?? ev.operation}</td>
+            <td>{ev.repo ? <code>{ev.repo}</code> : <span className="rt-muted">–</span>}</td>
+            <td>{ev.refs.length ? ev.refs.map((r, index) => <code key={`${r}-${index}`} className="rt-package">{r}</code>) : <span className="rt-muted">–</span>}</td>
+            <td>
+              <span className={ev.allowed ? 'exec-ok' : 'exec-fail'}>{ev.allowed ? 'Allowed' : 'Blocked'}</span>
+              {ev.reason ? <span className="rt-muted"> · {ev.reason}</span> : null}
+              {link ? <> · <a href={link} target="_blank" rel="noopener noreferrer">PR</a></> : null}
+            </td>
+          </tr>;
+        })}</tbody>
+      </table></div>}
+  </>;
+}
 const times = (count: number) => (count > 1 ? ` ×${count.toLocaleString()}` : '');
 const short = (hash?: string | null) => (hash ? hash.slice(0, 8) : null);
 
@@ -98,7 +144,8 @@ export function SandboxActivity({ box, stepFor, onOpenCall }: {
   const reached = new Set(data.network.map((fact) => fact.host).filter(Boolean));
   // One entry for a name: a lookup is a fact of the step that asked it when the resolver could tell which did.
   const unreached = data.lookups.filter((fact, index, all) => !reached.has(fact.name) && all.findIndex((other) => other.name === fact.name) === index);
-  const nothing = !data.network.length && !data.packages.length && !data.files.length && !data.lookups.length && !data.bulk.length && !data.identity.length;
+  const externalAccess = data.external_access ?? [];
+  const nothing = !data.network.length && !data.packages.length && !data.files.length && !data.lookups.length && !data.bulk.length && !data.identity.length && !externalAccess.length;
   const gaps = [...data.network, ...data.files, ...data.packages].some((fact) => fact.coverage === 'gaps');
   if (nothing) return <p className="rt-empty">Nothing recorded yet. The kernel layer of the sandbox reports every connection the agent makes, the packages it installs,
     and what happens to the project's files. A sandbox started before this was turned on reports once it is stopped and started again.</p>;
@@ -123,6 +170,8 @@ export function SandboxActivity({ box, stepFor, onOpenCall }: {
     {unreached.length > 0 && <p className="rt-foot">Looked up, with no connection seen: {unreached.slice(0, 40).map((fact, index) =>
       <span key={fact.id} title={`${fact.failed ? `The lookup failed: ${fact.failed}` : fact.addresses.join(', ')}${fact.process ? ` · asked by ${fact.process}` : ''}`}>{index ? ', ' : ''}<code>{fact.name}</code>{fact.failed ? ` (${fact.failed})` : ''}</span>)}
       {unreached.length > 40 ? ` and ${unreached.length - 40} more` : ''}.</p>}
+
+    <ExternalAccessPanel events={externalAccess} emptyLabel="No external GitHub operations recorded for this sandbox." />
 
     <div className="rt-list-head"><span>PACKAGES INSTALLED</span></div>
     {!data.packages.length ? <p className="rt-empty">No package manager left anything new.</p> :

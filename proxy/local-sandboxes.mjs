@@ -69,7 +69,8 @@ export function localSandboxes({ dataDir }) {
         parent_sandbox_id: parentId,
         parent_sandbox_name: box.parent_sandbox_name ?? (parentId ? boxes[parentId]?.name ?? null : null),
         parent_turn_id: box.parent_turn_id ?? null,
-        branched_at: box.branched_at ?? null };
+        branched_at: box.branched_at ?? null,
+        repos: Array.isArray(box.repos) ? box.repos : [] };
     });
     // Playground forks of these sandboxes: their own containers, which the
     // forwarder tails like any sandbox. Not sandboxes of the user's: `fork_of` says so.
@@ -93,7 +94,8 @@ export function localSandboxes({ dataDir }) {
         parent_sandbox_id: parentId,
         parent_sandbox_name: box.parent_sandbox_name ?? (parentId ? boxes[parentId]?.name ?? null : null),
         parent_turn_id: box.parent_turn_id ?? null,
-        branched_at: box.branched_at ?? null };
+        branched_at: box.branched_at ?? null,
+        repos: Array.isArray(box.repos) ? box.repos : [] };
     });
   }
 

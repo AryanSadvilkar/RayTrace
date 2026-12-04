@@ -26,6 +26,7 @@ import { TOOL_RESULT_KINDS, toolResultFacts } from './tool-metadata.mjs';
 import { reportedOutcome, observedOutcome, combineOutcomes, payloadToText, extractFilePaths, pathsFromText, commandTextOf, clipText, runSearch, topFailureSignatures } from './search.mjs';
 import { failureSignature } from './failure-signature.mjs';
 import { callCategory } from './call-category.mjs';
+import { redactSecretText } from './external-connector.mjs';
 
 const sha256 = (text) => createHash('sha256').update(text).digest('hex');
 const toMs = (value) => { const parsed = Date.parse(value ?? ''); return Number.isFinite(parsed) ? parsed : null; };
@@ -970,6 +971,7 @@ export function openEvidenceStore(file, { readOnly = false } = {}) {
         const boxes = `SELECT id FROM runtime_sandboxes WHERE project_id IN (${marks})`;
         for (const sql of [
           `DELETE FROM search_events WHERE session_external IN (${marks})`,
+          `DELETE FROM external_access_events WHERE sandbox_id IN (${marks})`,
           `DELETE FROM workspace_snapshots WHERE session_id IN (${marks})`,
           `DELETE FROM runtime_attributions WHERE tool_call_id IN (${calls})
              OR event_id IN (SELECT id FROM runtime_events WHERE sandbox_id IN (${boxes}))`,
@@ -1006,6 +1008,115 @@ export function openEvidenceStore(file, { readOnly = false } = {}) {
         for (const sql of guards) db.exec(sql);
         return gone;
       });
+    },
+
+    /** Records a structured external-service access event (zero secrets). */
+    recordExternalAccess(event = {}) {
+      const id = typeof event.id === 'string' && event.id ? event.id : randomUUID();
+      const occurredAtMs = Number.isFinite(event.occurredAtMs)
+        ? Math.trunc(event.occurredAtMs)
+        : (toMs(event.timestamp) ?? Date.now());
+      const refs = Array.isArray(event.refs)
+        ? event.refs.filter((r) => typeof r === 'string' && r).map((r) => redactSecretText(r))
+        : [];
+      const reason = event.reason ? redactSecretText(String(event.reason)).slice(0, 1000) : null;
+      const prUrl = event.prUrl ? redactSecretText(String(event.prUrl)).slice(0, 1000) : null;
+      const repo = event.repo ? redactSecretText(String(event.repo)).slice(0, 300) : null;
+      const service = String(event.service || 'github').slice(0, 64);
+      const operation = String(event.operation || 'unknown').slice(0, 64);
+      const sandboxId = String(event.sandboxId || 'unknown').slice(0, 128);
+      const sessionId = event.sessionId ? String(event.sessionId).slice(0, 128) : null;
+      const allowed = event.allowed ? 1 : 0;
+      const httpStatus = Number.isInteger(event.httpStatus) ? event.httpStatus : null;
+      const metadata = event.metadata && typeof event.metadata === 'object' ? event.metadata : null;
+      q(`INSERT INTO external_access_events
+        (id, sandbox_id, session_id, service, operation, repo, refs_json, allowed, reason, pr_url, http_status, occurred_at_ms, metadata_json)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+        .run(id, sandboxId, sessionId, service, operation, repo, JSON.stringify(refs), allowed, reason, prUrl, httpStatus, occurredAtMs, asJson(metadata));
+      return {
+        id,
+        sandboxId,
+        sessionId,
+        service,
+        operation,
+        repo,
+        refs,
+        allowed: Boolean(allowed),
+        reason,
+        prUrl,
+        httpStatus,
+        occurredAtMs,
+        timestamp: new Date(occurredAtMs).toISOString(),
+      };
+    },
+
+    /** Lists external-access events for a sandbox (or all sandboxes), newest first. */
+    externalAccessEvents({ sandboxId = null, sinceMs = null, untilMs = null, limit = 200, order = 'desc' } = {}) {
+      const where = [];
+      const params = [];
+      if (sandboxId) {
+        where.push('sandbox_id = ?');
+        params.push(sandboxId);
+      }
+      if (Number.isFinite(sinceMs) && sinceMs > 0) {
+        where.push('occurred_at_ms >= ?');
+        params.push(Math.floor(sinceMs));
+      }
+      if (Number.isFinite(untilMs) && untilMs > 0) {
+        where.push('occurred_at_ms <= ?');
+        params.push(Math.ceil(untilMs));
+      }
+      const dir = order === 'asc' ? 'ASC' : 'DESC';
+      const cap = Math.max(1, Math.min(1000, Math.trunc(Number(limit) || 200)));
+      const sql = `SELECT id, sandbox_id, session_id, service, operation, repo, refs_json, allowed, reason, pr_url, http_status, occurred_at_ms
+        FROM external_access_events${where.length ? ` WHERE ${where.join(' AND ')}` : ''}
+        ORDER BY occurred_at_ms ${dir}, rowid ${dir} LIMIT ?`;
+      return q(sql).all(...params, cap).map((row) => ({
+        id: row.id,
+        sandboxId: row.sandbox_id,
+        sessionId: row.session_id ?? null,
+        service: row.service,
+        operation: row.operation,
+        repo: row.repo ?? null,
+        refs: fromJson(row.refs_json) ?? [],
+        allowed: row.allowed === 1,
+        reason: row.reason ?? null,
+        prUrl: row.pr_url ?? null,
+        httpStatus: row.http_status ?? null,
+        occurredAtMs: row.occurred_at_ms,
+        timestamp: toIso(row.occurred_at_ms),
+      }));
+    },
+
+    /** Batch lookup of external-access events for `readTraces` keyed by `sandbox_id`. */
+    externalAccessForSandboxes(sandboxIds, { limitPerSandbox = 200 } = {}) {
+      const ids = [...new Set((sandboxIds ?? []).filter((id) => typeof id === 'string' && id))];
+      const bySandbox = new Map();
+      if (!ids.length) return bySandbox;
+      const rows = q(`SELECT id, sandbox_id, session_id, service, operation, repo, refs_json, allowed, reason, pr_url, http_status, occurred_at_ms
+        FROM external_access_events WHERE sandbox_id IN (${marks(ids)})
+        ORDER BY occurred_at_ms ASC, rowid ASC`).all(...ids);
+      for (const row of rows) {
+        const list = bySandbox.get(row.sandbox_id) ?? [];
+        if (list.length >= limitPerSandbox) continue;
+        list.push({
+          id: row.id,
+          sandboxId: row.sandbox_id,
+          sessionId: row.session_id ?? null,
+          service: row.service,
+          operation: row.operation,
+          repo: row.repo ?? null,
+          refs: fromJson(row.refs_json) ?? [],
+          allowed: row.allowed === 1,
+          reason: row.reason ?? null,
+          prUrl: row.pr_url ?? null,
+          httpStatus: row.http_status ?? null,
+          occurredAtMs: row.occurred_at_ms,
+          timestamp: toIso(row.occurred_at_ms),
+        });
+        bySandbox.set(row.sandbox_id, list);
+      }
+      return bySandbox;
     },
 
     /** Total number of recorded prompt turns across all agents. */

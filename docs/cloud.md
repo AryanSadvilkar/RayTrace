@@ -92,7 +92,8 @@ raytrace sandbox repos <id> --add acme/app --connect # attach and make /workspac
 
 The SDKs do the same: `create({ repo, connect: true })` and `sandbox.repos`
 ([TypeScript](../sdk/ts/README.md#connect-github),
-[Python](../sdk/python/README.md#connect-github)). When git is refused, see
+[Python](../sdk/python/README.md#connect-github)). For local `--local` sandboxes,
+see [External service access](external-services.md). When git is refused, see
 [troubleshooting](troubleshooting.md#git-in-a-connected-sandbox).
 
 ## Beta invites

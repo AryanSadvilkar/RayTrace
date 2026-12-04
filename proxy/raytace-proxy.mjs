@@ -48,7 +48,7 @@ const summaryModel = process.env.RAYTACE_SUMMARY_MODEL
   : (routing.models.oss || routing.defaultModel);
 // Bumped whenever the dashboard needs endpoints an older proxy lacks; the
 // CLI restarts a proxy it started that reports less (src/proxy-process.mjs).
-const PROXY_API = 8;
+const PROXY_API = 9;
 const fallbackSession = { session_id: randomUUID(), session_started_at: new Date().toISOString() };
 
 const port = Number(process.env.RAYTACE_PORT || 8797);
@@ -458,6 +458,7 @@ const server = createServer(async (req, res) => {
     parent_sandbox_name: box.parent_sandbox_name ?? null,
     parent_turn_id: box.parent_turn_id ?? null,
     branched_at: box.branched_at ?? null,
+    repos: Array.isArray(box.repos) ? box.repos : [],
   });
   if (req.method === 'GET' && req.url === '/raytace/sandboxes') {
     try { return json(200, { sandboxes: (await sandboxes.list()).filter((box) => !box.fork_of).map((box) => shapeLocalSandbox(box, box.status === 'running' ? 'running' : 'stopped')) }); }
@@ -480,16 +481,47 @@ const server = createServer(async (req, res) => {
       return json(status, { error: status === 503 ? NO_VM : (error.message || 'Branch failed') });
     }
   }
-  // What the kernel layer saw a sandbox do: the fact engine's records in the VM.
+  // What the kernel layer saw a sandbox do: the fact engine's records in the VM,
+  // plus external-access events recorded on the host (GitHub relay).
   const activityRoute = req.url?.match(/^\/raytace\/sandboxes\/(rtp-[a-f0-9]{32})\/activity(?:\?([a-z0-9=&]{1,80}))?$/);
   if (req.method === 'GET' && activityRoute) {
     const query = new URLSearchParams(activityRoute[2] ?? '');
     const window = { since: Number(query.get('since')) || 0, until: Number(query.get('until')) || 0 };
+    const externalAccess = db.externalAccessEvents({
+      sandboxId: activityRoute[1],
+      sinceMs: window.since || null,
+      untilMs: window.until || null,
+    });
     try {
       const box = (await sandboxes.list()).find((item) => item.id === activityRoute[1]);
       if (!box) return json(404, { error: 'No such local sandbox.' });
-      return json(200, { id: box.id, name: box.name, ...(await sandboxes.activity(box.id, window)) });
-    } catch { return json(503, { error: NO_VM }); }
+      return json(200, { id: box.id, name: box.name, ...(await sandboxes.activity(box.id, window)), external_access: externalAccess });
+    } catch {
+      const knownBox = (await sandboxes.known()).find((item) => item.id === activityRoute[1]);
+      if (!knownBox || !externalAccess.length) return json(503, { error: NO_VM });
+      return json(200, {
+        id: knownBox.id,
+        name: knownBox.name,
+        files: [],
+        network: [],
+        lookups: [],
+        packages: [],
+        identity: [],
+        bulk: [],
+        more: [],
+        external_access: externalAccess,
+      });
+    }
+  }
+  const externalAccessRoute = req.url?.match(/^\/raytace\/sandboxes\/(rtp-[a-f0-9]{32})\/external-access(?:\?([a-z0-9=&]{1,80}))?$/);
+  if (req.method === 'GET' && externalAccessRoute) {
+    const query = new URLSearchParams(externalAccessRoute[2] ?? '');
+    const sinceMs = Number(query.get('since')) || null;
+    const untilMs = Number(query.get('until')) || null;
+    return json(200, {
+      sandbox_id: externalAccessRoute[1],
+      events: db.externalAccessEvents({ sandboxId: externalAccessRoute[1], sinceMs, untilMs }),
+    });
   }
   // The initial scan and alerts are not kept for local sandboxes yet. Their restricted and
   // reported files are set from the CLI: raytrace sandbox files <name> (src/local-sandbox.mjs).
@@ -1077,6 +1109,11 @@ function recordExit(row) {
   return db.recordProcessExit({ containerId: row.container_id, projectId: row.session_id ?? null, raw: row.raw,
     endedMs: row.ended_ms ?? null, exit_code: row.exit_code ?? null, signal: row.signal ?? null });
 }
-// Local sandboxes' Claude Code transcripts (raytrace sandbox create --local).
-startSandboxBridge({ dataDir, port: Number(process.env.RAYTRACE_BRIDGE_PORT || 8799), ingest: ingestFromSandbox });
+// Local sandboxes' Claude Code transcripts and GitHub relay (raytrace sandbox create --local).
+startSandboxBridge({
+  dataDir,
+  port: Number(process.env.RAYTRACE_BRIDGE_PORT || 8799),
+  ingest: ingestFromSandbox,
+  store: db,
+});
 for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => { try { gvisorForwarder?.stop(); db.close(); } finally { process.exit(0); } });

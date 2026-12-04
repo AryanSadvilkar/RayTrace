@@ -96,6 +96,9 @@ Unless noted, a function raises `ValueError` on bad input and
   `start()` puts back.
 - `set_token(sid, token)`: writes `~/.raytace/sandbox-token`, the credential the
   hook (`claude-hook.mjs`) sends transcripts with.
+- `set_gitconfig(sid, bytes)` / `install_gitconfig(container, bytes)`: stores
+  and applies root-owned `/etc/gitconfig` (substituting `__RAYTRACE_BRIDGE__`
+  with `bridge()`) for routing GitHub traffic through the host relay.
 - `write_home_files(sid, [(folder, name, bytes)])`: writes files into
   `/home/node/<folder>/<name>`, owned by the agent user (folders 0700, files 0600).
 - `write_as_root(container, path, bytes)`, `as_node(container, *command, data=None, check=True)`.

@@ -7,10 +7,11 @@ import { createServer } from 'node:http';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { connectScript } from '../src/github.mjs';
 
 const SID = 'rtp-' + '0123456789abcdef'.repeat(2);
-const BIN = new URL('../bin/raytrace.mjs', import.meta.url).pathname;
+const BIN = fileURLToPath(new URL('../bin/raytrace.mjs', import.meta.url));
 const CONNECTED = `Connected to acme/app on branch raytrace/01234567/work. Push with: git push -u origin raytrace/01234567/work\n`;
 
 /** A fake RayTrace API. `state` holds the attached repositories and the answer to the next command. */
@@ -36,7 +37,10 @@ async function fakeApi(t, state) {
     });
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  t.after(() => new Promise((resolve) => server.close(resolve)));
+  t.after(() => new Promise((resolve) => {
+    server.closeAllConnections?.();
+    server.close(resolve);
+  }));
   return { calls, url: `http://127.0.0.1:${server.address().port}` };
 }
 
@@ -101,7 +105,8 @@ test('sandbox create --connect refuses before uploading when there is no GitHub 
   const bad = await raytrace(t, root, api.url, 'sandbox', 'create', '--connect', '--repo', 'gitlab.com/acme/app');
   assert.match(bad.stderr, /Not a GitHub repository: gitlab\.com\/acme\/app/);
   const local = await raytrace(t, root, api.url, 'sandbox', 'create', '--connect', '--local');
-  assert.match(local.stderr, /cloud sandboxes only/);
+  assert.equal(local.code, 1);
+  assert.match(local.stderr, /origin is not on GitHub\. Name the one to connect to: --repo owner\/name/);
   assert.deepEqual(routes(api.calls), []);
 });
 
@@ -170,7 +175,7 @@ test('sandbox repos refuses what it cannot do, before calling RayTrace', async (
     [['--add', 'gitlab.com/a/b'], /Not a GitHub repository: gitlab\.com\/a\/b/],
     [['--connect'], /exactly one --add/],
     [['--add', 'a/b', '--add', 'c/d', '--connect'], /exactly one --add/],
-    [['--local'], /cloud sandboxes only/],
+    [['--local'], /No local sandbox named/],
   ]) {
     const done = await raytrace(t, root, api.url, 'sandbox', 'repos', SID, ...args);
     assert.equal(done.code, 1, args.join(' '));

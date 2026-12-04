@@ -4,6 +4,9 @@
 // the agent do (worker/gvisor/engine.py): files, connections, packages.
 import { useEffect, useState } from 'react';
 import { api } from './api';
+import type { ExternalAccessEvent } from './types';
+
+export type { ExternalAccessEvent };
 
 export type FileScore = {
   path: string;
@@ -135,6 +138,7 @@ export type IdentityFact = Fact & { effect: 'changed' | 'attempted'; ids: number
 export type BulkFact = Fact & { opens: number; folders: Record<string, number> };
 export type Activity = { id: string; name: string | null; files: FileFact[]; network: NetworkFact[]; lookups: LookupFact[];
   packages: PackageFact[]; identity: IdentityFact[]; bulk: BulkFact[];
+  external_access?: ExternalAccessEvent[];
   /** The lists that were cut short. */
   more: string[] };
 
@@ -142,6 +146,13 @@ export type Activity = { id: string; name: string | null; files: FileFact[]; net
 export const loadActivity = async (sandbox: string, since?: number, until?: number, signal?: AbortSignal) =>
   answer<Activity>(await api().fetch(`/raytace/sandboxes/${sandbox}/activity${since || until ? `?${since ? `since=${Math.floor(since)}` : ''}${since && until ? '&' : ''}${until ? `until=${Math.ceil(until)}` : ''}` : ''}`,
     { cache: 'no-store', signal }), 'Sandbox activity could not be loaded.');
+
+export const loadExternalAccess = async (sandbox: string, since?: number, until?: number, signal?: AbortSignal) =>
+  answer<{ sandbox_id: string; events: ExternalAccessEvent[] }>(
+    await api().fetch(`/raytace/sandboxes/${sandbox}/external-access${since || until ? `?${since ? `since=${Math.floor(since)}` : ''}${since && until ? '&' : ''}${until ? `until=${Math.ceil(until)}` : ''}` : ''}`,
+      { cache: 'no-store', signal }),
+    'External access history could not be loaded.',
+  );
 
 export const loadAlerts = async (sandbox?: string) =>
   answer<{ alerts: FileAlert[]; unseen: number }>(await api().fetch(`/raytace/alerts${sandbox ? `?sandbox=${sandbox}` : ''}`, { cache: 'no-store' }), 'Alerts could not be loaded.');

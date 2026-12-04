@@ -98,7 +98,7 @@ This is the full list of tools exposed by `raytrace mcp`.
 | Tool | What it does |
 |---|---|
 | `login` | signs in to RayTrace (cloud only): shows a code to approve in the browser |
-| `create_sandbox` | creates a sandbox from the open Git project, a cloud Master Sandbox (`master`, optional `empty: true` with no Git repo needed), or an existing `parent` sandbox (`parent` + exact-set `inherit` scopes, optional `inherit_git`, `parent_turn_id`). Supports `local: true`, `size` (`small`/`medium`/`large`), `env_profile`, `agent`, `connect`, and `github: true` (`github_repo`) |
+| `create_sandbox` | creates a sandbox from the open Git project, a cloud Master Sandbox (`master`, optional `empty: true` with no Git repo needed), or an existing `parent` sandbox (`parent` + exact-set `inherit` scopes, optional `inherit_git`, `parent_turn_id`). Supports `local: true`, `size` (`small`/`medium`/`large`), `env_profile`, `agent`, `connect`, and `github: true` (`github_repo`) for both cloud and local sandboxes |
 | `branch_sandbox` | creates a child sandbox (cloud or local) from a `parent`: clones `/workspace` (`inherit_workspace`), `/opt/env` (`inherit_env`), optional allowlisted agent login (`inherit_auth`; cloud parent owner only), and on cloud optional attenuated `inherit_git` (`"none"`, `"read"`, `"write"`) and `inherit_env_profile` |
 | `connect_sandbox` | opens a terminal in an existing sandbox with Claude Code (default), Codex (`agent: "codex"`) or a plain shell (`agent: "none"`); starts it first if it's stopped |
 | `list_sandboxes`, `sandbox_status` | your local and cloud sandboxes (including master, env profile, and parent lineage), and one sandbox's details or creation progress |

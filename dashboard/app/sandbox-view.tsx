@@ -12,8 +12,8 @@ import { type Trace } from './types';
 import { foldedSummary, processKey, SeverityChip, useRuntimeEvidence, type Command } from './runtime-evidence';
 import { CommandText, OutcomeText, clockTime, nsToMs, plainOutcome, span } from './execution-table';
 import { turnWindow } from './trace-utils';
-import { type Activity, loadActivity } from './file-scan';
-import { factChips, type FactChip } from './sandbox-activity';
+import { type Activity, type ExternalAccessEvent, loadActivity } from './file-scan';
+import { ExternalAccessPanel, factChips, type FactChip } from './sandbox-activity';
 
 const inOrder = (list: Command[]) => [...list].sort((a, b) => {
   const at = a.started_ns ? BigInt(a.started_ns) : null;
@@ -47,6 +47,13 @@ export function SandboxView({ trace, focusCall, onOpenCall }: {
     void load(); return () => { stopped = true; controller.abort(); clearTimeout(timer); };
   }, [trace.sandboxId, since, until]);
   const chips = useMemo(() => factChips(activity), [activity]);
+  const externalAccess = useMemo(() => {
+    const byId = new Map<string, ExternalAccessEvent>();
+    for (const ev of trace.externalAccess ?? []) byId.set(ev.id, ev);
+    for (const ev of activity?.external_access ?? []) byId.set(ev.id, ev);
+    return [...byId.values()].sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp));
+  }, [trace.externalAccess, activity]);
+  const blockedExternal = externalAccess.filter((ev) => !ev.allowed).length;
   const reached = new Set((activity?.network ?? []).filter((fact) => fact.effect === 'connect' && !fact.outcomes.refused_by_policy).map((fact) => `${fact.host ?? fact.ip}:${fact.port}`));
   const commands = data?.commands ?? [];
   const labels = data?.call_labels ?? {};
@@ -133,6 +140,7 @@ export function SandboxView({ trace, focusCall, onOpenCall }: {
         <div><dt>Succeeded</dt><dd className="exec-ok">{data ? outcomes.filter((o) => o.tone === 'ok').length : '—'}</dd></div>
         <div><dt>Failed</dt><dd className="exec-fail">{data ? outcomes.filter((o) => o.tone === 'fail').length : '—'}</dd></div>
         <div title={[...reached].join('\n') || undefined}><dt>Reached on the network</dt><dd>{activity ? reached.size : '—'}</dd></div>
+        {externalAccess.length > 0 && <div><dt>GitHub relay</dt><dd>{externalAccess.length}{blockedExternal > 0 ? <span className="exec-fail"> ({blockedExternal} blocked)</span> : ''}</dd></div>}
         <div><dt>Severity</dt><dd className="rt-sev-counts">{['none', 'low', 'high', 'severe'].map((name, level) =>
           <button key={name} type="button" aria-pressed={severityFilter === level}
             className={`severity-badge severity-${level}${severityFilter === level ? ' rt-sev-on' : ''}${severityFilter != null && severityFilter !== level ? ' rt-sev-off' : ''}`}
@@ -150,6 +158,7 @@ export function SandboxView({ trace, focusCall, onOpenCall }: {
             <thead><tr><th>Started</th><th>Command</th><th>pid</th><th>Result</th><th>Took</th><th>Severity</th><th>Tool call</th></tr></thead>
             <tbody>{shown.map((command) => renderRow(command, 0))}</tbody>
           </table></div>}
+        {externalAccess.length > 0 && <ExternalAccessPanel events={externalAccess} />}
         <p className="rt-foot">Seen by the sandbox kernel layer, independent of what the agent reported. Collector gaps: {data.gaps}.{' '}
           {data.folded && foldedSummary(data.folded) ? `Folded, not shown as commands: ${foldedSummary(data.folded)}. ` : ''}
           <button type="button" className="link-button" onClick={() => setRaw(true)}>Show every raw event</button></p>

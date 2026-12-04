@@ -45,6 +45,8 @@ AUTH_ALLOWLIST = (
 SANDBOX_TOKEN_FILE = '.raytace/sandbox-token'
 # Each sandbox's Claude Code hook, as enable-claude last installed it, root-only.
 HOOKS = Path('/var/lib/raytace/hooks')
+# Each sandbox's /etc/gitconfig for host GitHub relay, root-only.
+GITCONFIGS = Path('/var/lib/raytace/gitconfigs')
 # Each sandbox's restricted files, as set-guardrails last left them, root-only.
 GUARDRAILS = Path('/var/lib/raytace/guardrails')
 GUARDRAILS_IN_SANDBOX = '/opt/raytace-claude/guardrails.json'
@@ -931,6 +933,16 @@ def branch(parent_sid, child_sid, *, limits=None, expect_release=None,
             else:
                 guardrails(child_sid, inspect(child_sid), restricted=restricted, watched=watched, blocked=blocked)
 
+    if is_fork:
+        parent_gitconfig = GITCONFIGS / (parent_sid + '.gitconfig')
+        if parent_gitconfig.exists():
+            raw_gc = parent_gitconfig.read_bytes()
+            fork_gc = raw_gc.rstrip(b'\n') + b'\n\textraHeader = x-raytace-fork-id: ' + child_sid.encode('ascii') + b'\n'
+            GITCONFIGS.mkdir(parents=True, exist_ok=True, mode=0o700)
+            (GITCONFIGS / (child_sid + '.gitconfig')).write_bytes(fork_gc)
+            if child_running:
+                install_gitconfig(child_sid, fork_gc)
+
     if want_started and not child_running:
         start(child_sid)
     elif not want_started and child_running:
@@ -1070,6 +1082,30 @@ def set_token(sid, token):
         raise ValueError('Invalid sandbox token')
     write_home_files(sid, [('.raytace', 'sandbox-token', token.encode())])
 
+def install_gitconfig(container, content):
+    """Installs root-owned /etc/gitconfig in a running sandbox, or removes it when empty."""
+    if not content or not content.strip():
+        subprocess.run(['docker', 'exec', '-u', '0', container, 'rm', '-f', '/etc/gitconfig'],
+                       stderr=subprocess.DEVNULL)
+        return
+    resolved = content.replace(b'__RAYTRACE_BRIDGE__', bridge().rstrip('/').encode('utf-8'))
+    run('docker', 'exec', '-i', '-u', '0', container, 'sh', '-c',
+        'cat > /etc/gitconfig.new && chmod 644 /etc/gitconfig.new && mv /etc/gitconfig.new /etc/gitconfig',
+        input=resolved)
+
+def set_gitconfig(sid, content):
+    """Stores a sandbox's /etc/gitconfig and applies it if the container is running."""
+    if len(content) > 65536:
+        raise ValueError('Invalid gitconfig size')
+    GITCONFIGS.mkdir(parents=True, exist_ok=True, mode=0o700)
+    target = GITCONFIGS / (sid + '.gitconfig')
+    if content and content.strip():
+        target.write_bytes(content)
+    else:
+        target.unlink(missing_ok=True)
+    if inspect(sid)['State']['Running']:
+        install_gitconfig(sid, content)
+
 def enable_claude(sid, hook):
     """Installs the hook now and keeps the host's copy, which every start puts back."""
     install_claude_hooks(sid, hook)
@@ -1100,6 +1136,9 @@ def start(sid):
     hook = HOOKS / (sid+'.mjs')
     if hook.exists():
         install_claude_hooks(sid, hook.read_bytes())
+    gitconfig = GITCONFIGS / (sid+'.gitconfig')
+    if gitconfig.exists():
+        install_gitconfig(sid, gitconfig.read_bytes())
     # The hook's list of restricted files goes the same way.
     if restricts:
         guardrails(sid, inspect(sid))
@@ -1141,6 +1180,7 @@ def delete(sid, forget_evidence=False):
         evidence(state['Id'], forget=True)
     (CONTAINERS / (state['Id']+'.json')).unlink(missing_ok=True)
     (HOOKS / (sid+'.mjs')).unlink(missing_ok=True)
+    (GITCONFIGS / (sid+'.gitconfig')).unlink(missing_ok=True)
     # An immutable file cannot be removed with its volume; chattr -R follows no links.
     if (GUARDRAILS / (sid+'.json')).exists():
         root = subprocess.run(['docker', 'volume', 'inspect', '-f', '{{.Mountpoint}}', sid+'-workspace'], capture_output=True, text=True)
@@ -1193,7 +1233,7 @@ def set_guardrails(sid, state, sent):
     return guardrails(sid, state, lists['restricted'], lists['watched'], blocked)
 
 ACTIONS = ['create', 'branch', 'exec', 'collect-snapshots', 'list', 'start', 'shell', 'stop', 'delete',
-           'set-token', 'enable-claude', 'evidence', 'activity', 'snapshot',
+           'set-token', 'set-gitconfig', 'enable-claude', 'evidence', 'activity', 'snapshot',
            'set-guardrails', 'guardrails', 'version']
 
 def version_payload():
@@ -1292,6 +1332,9 @@ def main(extra_actions=None, branch_auth_policy=None, argv=None):
     if opts.action == 'set-token':
         set_token(opts.id, sys.stdin.buffer.read(201).decode().strip())
         print('Sandbox token set')
+    elif opts.action == 'set-gitconfig':
+        set_gitconfig(opts.id, sys.stdin.buffer.read(65537))
+        print('Sandbox gitconfig updated')
     elif opts.action == 'enable-claude':
         enable_claude(opts.id, sys.stdin.buffer.read(262145))
         print('Claude Code hooks installed')

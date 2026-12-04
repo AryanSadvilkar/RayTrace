@@ -7,16 +7,30 @@ import { createServer } from 'node:http';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { connectScript } from '../src/github.mjs';
 
 const SID = 'rtp-' + '0123456789abcdef'.repeat(2);
-const BIN = new URL('../bin/raytrace.mjs', import.meta.url).pathname;
+const BIN = fileURLToPath(new URL('../bin/raytrace.mjs', import.meta.url));
 const CONNECTED = 'Connected to acme/app on branch raytrace/01234567/work. Push with: git push -u origin raytrace/01234567/work\n';
+const lifoCleanups = new WeakMap();
+
+function defer(t, fn) {
+  let list = lifoCleanups.get(t);
+  if (!list) {
+    list = [];
+    lifoCleanups.set(t, list);
+    t.after(async () => {
+      for (const cleanup of list.reverse()) await cleanup();
+    });
+  }
+  list.push(fn);
+}
 
 /** A Git repository with one commit and main pushed to `origin` (as this machine last saw it). */
 function project(t, origin) {
   const root = mkdtempSync(join(tmpdir(), 'raytrace-mcp-github-'));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  defer(t, () => rmSync(root, { recursive: true, force: true }));
   const env = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid' };
   const git = (...args) => execFileSync('git', ['-C', root, ...args], { env, encoding: 'utf8' }).trim();
@@ -52,7 +66,16 @@ async function mcp(t, cwd, state) {
   const home = mkdtempSync(join(tmpdir(), 'raytrace-mcp-home-'));
   const child = spawn(process.execPath, [BIN, 'mcp'], { cwd, stdio: ['pipe', 'pipe', 'pipe'],
     env: { ...process.env, RAYTRACE_HOME: home, RAYTRACE_API_KEY: 'test-only-key', RAYTRACE_API_URL: `http://127.0.0.1:${api.address().port}`, RAYTRACE_NO_UPDATE_CHECK: '1' } });
-  t.after(async () => { child.kill(); await new Promise((resolve) => api.close(resolve)); rmSync(home, { recursive: true, force: true }); });
+  defer(t, async () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      const exited = new Promise((resolve) => child.once('exit', resolve));
+      child.kill();
+      await exited;
+    }
+    api.closeAllConnections?.();
+    await new Promise((resolve) => api.close(resolve));
+    rmSync(home, { recursive: true, force: true });
+  });
   const waiting = new Map();
   let buffer = '';
   child.stdout.on('data', (chunk) => {
@@ -110,7 +133,8 @@ test('what cannot be connected is refused before anything is uploaded', async (t
     [{ github: true }, /origin is not on GitHub\. Pass github_repo/],
     [{ github: true, github_repo: 'gitlab.com/acme/app' }, /github_repo is not a GitHub repository/],
     [{ github_repo: 'acme/app' }, /github_repo goes with github: true/],
-    [{ github: true, local: true }, /cloud sandboxes only/],
+    [{ github: true, local: true }, /origin is not on GitHub\. Pass github_repo/],
+    [{ github: true, local: true, github_repo: 'gitlab.com/acme/app' }, /github_repo is not a GitHub repository/],
   ]) {
     const result = await create(args);
     assert.ok(result.isError, JSON.stringify(args));
