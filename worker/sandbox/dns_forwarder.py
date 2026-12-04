@@ -40,6 +40,7 @@ DATABASE = '/var/lib/raytace/runtime.db'
 MAX_NAME = 253
 slots = threading.BoundedSemaphore(64)   # lookups in flight; past that a sandbox's packet is dropped and it asks again
 lock = threading.Lock()
+containers_lock = threading.Lock()
 containers = {'read': 0.0, 'by_ip': {}, 'moved': set()}
 facts, dirty = {}, set()
 pending = []   # lookups not yet written: each waits HOLD seconds for the engine to report who connected to ask it
@@ -136,19 +137,21 @@ def refuse_dns_response(query, rcode=5):
 
 def _container_record_of(ip):
     """Return `(container_id, is_fork, sandbox_id)` for `ip` on the sandbox network, or None."""
-    now = time.monotonic()
-    if now - containers['read'] > 2:
-        try:
-            listed = json.loads(subprocess.check_output(
-                ['docker', 'network', 'inspect', 'raytace-egress', '--format', '{{json .Containers}}'], timeout=5)) or {}
-            found = {str(joined.get('IPv4Address', '')).partition('/')[0]: container for container, joined in listed.items()}
-        except (subprocess.SubprocessError, OSError, ValueError):
-            found = {}   # nobody is named when Docker cannot say: a lookup unfiled, never misfiled
-        # An address that changed hands: what its last holder looked up is not the new one's.
-        before = containers['by_ip']
-        containers['moved'].update(address for address in before.keys() | found.keys() if before.get(address) != found.get(address))
-        containers.update(read=now, by_ip=found)
-    container = containers['by_ip'].get(ip)
+    with containers_lock:
+        now = time.monotonic()
+        if now - containers['read'] > 2:
+            try:
+                listed = json.loads(subprocess.check_output(
+                    ['docker', 'network', 'inspect', 'raytace-egress', '--format', '{{json .Containers}}'], timeout=5)) or {}
+                found = {str(joined.get('IPv4Address', '')).partition('/')[0]: container for container, joined in listed.items()}
+            except (subprocess.SubprocessError, OSError, ValueError):
+                found = {}   # nobody is named when Docker cannot say: a lookup unfiled, never misfiled
+            # An address that changed hands: what its last holder looked up is not the new one's.
+            before = containers['by_ip']
+            containers['moved'].update(address for address in before.keys() | found.keys() if before.get(address) != found.get(address))
+            containers['read'] = now
+            containers['by_ip'] = found
+        container = containers['by_ip'].get(ip)
     if not container:
         return None
     try:
@@ -197,11 +200,13 @@ def record(db, client, query, answer, asked_ns=None, policy_decision=None, block
         return
     name, kind, code, addresses = found
     now = time.time_ns()
+    container = container_override if container_override is not None else container_of(client)
     with lock:
-        container = container_override if container_override is not None else container_of(client)
-        if containers['moved']:
-            db.executemany('DELETE FROM dns_cache WHERE client = ?', [(address,) for address in containers['moved']])
+        with containers_lock:
+            moved_clients = list(containers['moved'])
             containers['moved'].clear()
+        if moved_clients:
+            db.executemany('DELETE FROM dns_cache WHERE client = ?', [(address,) for address in moved_clients])
             db.commit()
         if addresses:
             db.executemany('INSERT OR REPLACE INTO dns_cache (client, ip, name, seen_ns) VALUES (?,?,?,?)',
@@ -476,8 +481,9 @@ def serve(listen, upstream, database):
             head = connection.recv(2, socket.MSG_WAITALL)
             if len(head) < 2:
                 return None
-            body = connection.recv(struct.unpack('>H', head)[0], socket.MSG_WAITALL)
-            return body if len(body) == struct.unpack('>H', head)[0] else None
+            length = struct.unpack('>H', head)[0]
+            body = connection.recv(length, socket.MSG_WAITALL)
+            return body if len(body) == length else None
 
         def handle(self):
             if not slots.acquire(blocking=False):

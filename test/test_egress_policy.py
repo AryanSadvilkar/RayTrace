@@ -451,7 +451,9 @@ class EnforcementAndAuditIntegrationTests(unittest.TestCase):
         self.assertIn(f'iptables -A {chain} -d 198.51.100.0/24 -j REJECT', cmd_strs)
         self.assertIn(f'iptables -A {chain} -j {dns_chain}', cmd_strs)
         self.assertIn(f'iptables -A {chain} -j REJECT', cmd_strs)
-        self.assertIn(f'iptables -A DOCKER-USER -i br-raytace -s 172.30.60.3 -j {chain}', cmd_strs)
+        self.assertIn(f'iptables -A {chain} -p udp --dport 53 -j REJECT', cmd_strs)
+        self.assertIn(f'iptables -A {chain} -p tcp --dport 53 -j REJECT', cmd_strs)
+        self.assertIn(f'iptables -I DOCKER-USER 1 -i br-raytace -s 172.30.60.3 -j {chain}', cmd_strs)
 
         audit_policy = parse_egress_policy('mode: audit\ndefault: deny\n')
         audit_cmds = network.build_egress_iptables_commands(sid, '172.30.60.3', audit_policy)
@@ -686,6 +688,101 @@ class EnforcementAndAuditIntegrationTests(unittest.TestCase):
             with redirect_stdout(out), redirect_stderr(err):
                 self.assertEqual(egress_policy._cli(['--validate', str(bad)]), 1)
             self.assertIn('Invalid mode', err.getvalue())
+
+
+    def test_pr198_review_fixes_firewall_precedence_ports_and_outcomes(self):
+        sid = 'rtp-' + 'f' * 32
+        chain = network.egress_chain_name(sid)
+        dns_chain = network.egress_dns_chain_name(sid)
+
+        # 1. DOCKER-USER jump inserts immediately before -j RETURN, after global rules.
+        class _FakeDockerUser:
+            returncode = 0
+            stdout = (
+                "-N DOCKER-USER\n"
+                "-A DOCKER-USER -i br-raytace -d 169.254.0.0/16 -j REJECT\n"
+                "-A DOCKER-USER -j RETURN\n"
+            )
+
+        policy_order = parse_egress_policy("""
+        mode: enforce
+        default: deny
+        rules:
+          - action: allow
+            domain: api.github.com
+          - action: deny
+            cidr: 140.82.0.0/16
+        """)
+        cmds = network.build_egress_iptables_commands(
+            sid, '172.30.60.9', policy_order, runner=lambda *a, **kw: _FakeDockerUser(),
+        )
+        cmd_strs = [' '.join(c) for c, _ in cmds]
+        self.assertIn(f'iptables -I DOCKER-USER 2 -i br-raytace -s 172.30.60.9 -j {chain}', cmd_strs)
+        # Domain jump appears before lower-priority CIDR deny rule.
+        self.assertLess(
+            cmd_strs.index(f'iptables -A {chain} -j {dns_chain}'),
+            cmd_strs.index(f'iptables -A {chain} -d 140.82.0.0/16 -j REJECT'),
+        )
+
+        # 2. Port-specific deny before wildcard domain allow denies port 22 without unrestricted ACCEPT.
+        port_deny_policy = parse_egress_policy("""
+        mode: enforce
+        default: deny
+        rules:
+          - action: deny
+            domain: api.github.com
+            port: 22
+          - action: allow
+            domain: "*.github.com"
+        """)
+
+        class _FailCheck:
+            returncode = 1
+
+        added_port_deny = network.allow_resolved_ips(
+            sid, port_deny_policy, 'api.github.com', ['140.82.112.6'], runner=lambda *a, **kw: _FailCheck(),
+        )
+        self.assertIn(
+            ['iptables', '-I', dns_chain, '1', '-d', '140.82.112.6/32', '-p', 'tcp', '--dport', '22', '-j', 'REJECT'],
+            added_port_deny,
+        )
+        self.assertIn(
+            ['iptables', '-A', dns_chain, '-d', '140.82.112.6/32', '-j', 'ACCEPT'],
+            added_port_deny,
+        )
+
+        # 3. default: allow + deny domain actively emits REJECT in RT_DN_<id>.
+        default_allow_policy = parse_egress_policy("""
+        mode: enforce
+        default: allow
+        rules:
+          - action: deny
+            domain: blocked.example.com
+            port: 443
+        """)
+        added_default_allow = network.allow_resolved_ips(
+            sid, default_allow_policy, 'blocked.example.com', ['93.184.216.34'], runner=lambda *a, **kw: _FailCheck(),
+        )
+        self.assertIn(
+            ['iptables', '-I', dns_chain, '1', '-d', '93.184.216.34/32', '-p', 'tcp', '--dport', '443', '-j', 'REJECT'],
+            added_default_allow,
+        )
+
+        # 4. Engine does not mark errno == 0 connections as refused_by_policy.
+        eng = engine.Engine(':memory:', arch='aarch64', watch=False)
+        eng.db = sqlite3.connect(':memory:')
+        eng.db.executescript(engine.SCHEMA)
+        box = engine.Sandbox('f' * 64)
+        box.ip = '172.30.60.10'
+        box.egress_policy = parse_egress_policy('mode: enforce\ndefault: deny\n')
+        eng.connected(box, {
+            'kind': 'connect', 'family': 'inet', 'ip': '93.184.216.34', 'port': 443,
+            'errno': 0, 'pid': 88, 'ppid': 1, 'process_start_ns': '88',
+            'timestamp_ns': '1800000000003000000',
+        })
+        [ok_fact] = [f for f in eng.facts.values() if f['kind'] == 'network']
+        self.assertEqual(ok_fact['outcomes'], {'connected': 1})
+        self.assertNotIn('policy', ok_fact)
 
 
 if __name__ == '__main__':

@@ -45,8 +45,9 @@ export function networkPolicyPresentation(
   const policy = fact.policy ?? null;
   const ruleSummary = formatMatchedRule(policy?.matched_rule);
   const reason = policy?.reason ?? null;
+  const connectedWithoutRefusal = Boolean(fact.outcomes?.connected) && !fact.outcomes?.refused_by_policy;
   const enforcedBlock = Boolean(fact.outcomes?.refused_by_policy)
-    || Boolean(policy && policy.would_block && !policy.audit_only);
+    || (!connectedWithoutRefusal && Boolean(policy && policy.would_block && !policy.audit_only));
   if (enforcedBlock) {
     return {
       status: 'enforced_block',

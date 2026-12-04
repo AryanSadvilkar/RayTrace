@@ -1334,9 +1334,10 @@ class Engine(threading.Thread):
                 policy = box.egress_policy = network.load_sandbox_policy(box.sid)
         decision = policy.evaluate(host=name, ip=ip, port=port) if (not listening and policy is not None) else None
         policy_info = None
+        in_rejected = there.version == 4 and any(there in block for block in REJECTED)
         if listening:
             outcome = 'failed' if errno else 'listening'
-        elif (there.version == 4 and any(there in block for block in REJECTED)) or (decision is not None and not decision.allowed):
+        elif in_rejected or (errno and decision is not None and not decision.allowed):
             outcome = 'refused_by_policy'   # the firewall rejects it, whatever a non-blocking call returned
             if decision is not None:
                 policy_info = {
@@ -1358,7 +1359,7 @@ class Engine(threading.Thread):
                 }
         else:
             outcome = 'connected' if not errno else 'attempted' if errno == EINPROGRESS else 'failed'
-            if decision is not None:
+            if decision is not None and (errno or decision.allowed):
                 policy_info = {
                     'mode': policy.mode,
                     'action': decision.action,

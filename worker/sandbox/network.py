@@ -4,6 +4,9 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import threading
+
+_ALLOW_IPS_LOCK = threading.Lock()
 
 BRIDGE_INTERFACE = 'br-raytace'
 EGRESS_POLICIES = Path('/var/lib/raytace/egress')
@@ -115,13 +118,49 @@ def load_sandbox_policy(sid):
     return egress_policy.EgressPolicy.from_dict(data)
 
 
-def build_egress_iptables_commands(sid, box_ip, policy):
+def _docker_user_insert_index(chain, box_ip, runner=None):
+    """Return the 1-based rule index in `DOCKER-USER` immediately before `-j RETURN`.
+
+    Counts existing rules after the global bridge/rejected rules while excluding
+    one copy of this sandbox's own jump rule (which `cleanup` deletes before the
+    new `-I DOCKER-USER` runs). Falls back to appending after existing rules or
+    `1` when `DOCKER-USER` cannot be inspected.
+    """
+    exec_fn = runner or subprocess.run
+    try:
+        listed = exec_fn(['iptables', '-S', 'DOCKER-USER'], capture_output=True, text=True)
+    except (OSError, subprocess.SubprocessError):
+        return 1
+    if getattr(listed, 'returncode', 1) != 0:
+        return 1
+    stale_rules = {
+        f'-A DOCKER-USER -i {BRIDGE_INTERFACE} -s {box_ip} -j {chain}',
+        f'-A DOCKER-USER -i {BRIDGE_INTERFACE} -s {box_ip}/32 -j {chain}',
+    }
+    removed_stale = False
+    rule_num = 0
+    for line in listed.stdout.splitlines():
+        stripped = line.strip()
+        if not stripped.startswith('-A DOCKER-USER '):
+            continue
+        if not removed_stale and stripped in stale_rules:
+            removed_stale = True
+            continue
+        rule_num += 1
+        if stripped == '-A DOCKER-USER -j RETURN':
+            return rule_num
+    return rule_num + 1
+
+
+def build_egress_iptables_commands(sid, box_ip, policy, insert_index=None, runner=None):
     """Return the ordered `(cmd, ignore_error)` tuples to enforce `policy` for `box_ip`.
 
-    In `enforce` mode, per-sandbox rules live in `RT_EG_<id>`, jumped to from
-    `DOCKER-USER` after the global `REJECTED` and bridge rules. Static IP/CIDR
-    rules run in YAML order, followed by `RT_DN_<id>` (allowed domain lookups),
-    followed by the policy `default` (`REJECT` or `RETURN`).
+    In `enforce` mode, per-sandbox rules live in `RT_EG_<id>`, inserted into
+    `DOCKER-USER` before `-j RETURN` (after the global bridge and `REJECTED`
+    rules). External UDP/TCP port 53 is rejected so sandboxes cannot bypass the
+    host DNS forwarder. Static IP/CIDR rules and `-j RT_DN_<id>` (placed at the
+    first domain rule) preserve YAML precedence, followed by the policy
+    `default` (`REJECT` or `RETURN`).
     In `audit` mode or when `policy` is None, any per-sandbox chain is removed.
     """
     chain = egress_chain_name(sid)
@@ -136,12 +175,25 @@ def build_egress_iptables_commands(sid, box_ip, policy):
     if policy is None or policy.mode != 'enforce':
         return cleanup
 
+    pos = insert_index if insert_index is not None else _docker_user_insert_index(chain, box_ip, runner=runner)
+
     commands = list(cleanup)
     commands.extend([
         (['iptables', '-N', dns_chain], False),
         (['iptables', '-N', chain], False),
     ])
+    # Block external DNS (port 53) on forwarded traffic so sandboxes cannot
+    # bypass the host forwarder (dns_forwarder.py on GATEWAY:53 via INPUT).
+    for proto in ('udp', 'tcp'):
+        commands.append((['iptables', '-A', chain, '-p', proto, '--dport', '53', '-j', 'REJECT'], False))
+
+    dns_jump_added = False
     for rule in policy.rules:
+        if rule.domain is not None:
+            if not dns_jump_added:
+                commands.append((['iptables', '-A', chain, '-j', dns_chain], False))
+                dns_jump_added = True
+            continue
         if rule.network is None or rule.network.version != 4:
             continue
         target = 'ACCEPT' if rule.action == 'allow' else 'REJECT'
@@ -153,14 +205,21 @@ def build_egress_iptables_commands(sid, box_ip, policy):
         else:
             commands.append((['iptables', '-A', chain, '-d', cidr, '-j', target], False))
 
-    commands.append((['iptables', '-A', chain, '-j', dns_chain], False))
+    if not dns_jump_added:
+        commands.append((['iptables', '-A', chain, '-j', dns_chain], False))
     commands.append((['iptables', '-A', chain, '-j', 'REJECT' if policy.default == 'deny' else 'RETURN'], False))
-    commands.append((['iptables', '-A', 'DOCKER-USER', '-i', BRIDGE_INTERFACE, '-s', box_ip, '-j', chain], False))
+    commands.append((['iptables', '-I', 'DOCKER-USER', str(pos), '-i', BRIDGE_INTERFACE, '-s', box_ip, '-j', chain], False))
     return commands
 
 
-def build_resolved_ip_commands(sid, ip, ports=None):
-    """Return idempotent iptables commands to allow a DNS-resolved IPv4 in `RT_DN_<id>`."""
+def build_resolved_ip_commands(sid, ip, ports=None, *, denied_ports=(), deny_all=False):
+    """Return idempotent iptables commands for a DNS-resolved IPv4 in `RT_DN_<id>`.
+
+    - `ports is None`: permit all ports (after rejecting any `denied_ports`).
+    - `ports == ()` (empty tuple/collection): NEVER treated as unrestricted allow;
+      only `denied_ports` or `deny_all` rules (if any) are emitted.
+    - `ports` non-empty: permit only those TCP/UDP ports.
+    """
     try:
         addr = ipaddress.ip_address(ip)
     except ValueError:
@@ -169,17 +228,24 @@ def build_resolved_ip_commands(sid, ip, ports=None):
         return []
     dns_chain = egress_dns_chain_name(sid)
     cidr = f'{addr}/32'
-    if ports:
-        cmds = []
+    cmds = []
+    if denied_ports:
+        for port in denied_ports:
+            for proto in ('tcp', 'udp'):
+                cmds.append(['iptables', '-C', dns_chain, '-d', cidr, '-p', proto, '--dport', str(port), '-j', 'REJECT'])
+                cmds.append(['iptables', '-I', dns_chain, '1', '-d', cidr, '-p', proto, '--dport', str(port), '-j', 'REJECT'])
+    if ports is None:
+        cmds.append(['iptables', '-C', dns_chain, '-d', cidr, '-j', 'ACCEPT'])
+        cmds.append(['iptables', '-A', dns_chain, '-d', cidr, '-j', 'ACCEPT'])
+    elif ports:
         for port in ports:
             for proto in ('tcp', 'udp'):
                 cmds.append(['iptables', '-C', dns_chain, '-d', cidr, '-p', proto, '--dport', str(port), '-j', 'ACCEPT'])
                 cmds.append(['iptables', '-A', dns_chain, '-d', cidr, '-p', proto, '--dport', str(port), '-j', 'ACCEPT'])
-        return cmds
-    return [
-        ['iptables', '-C', dns_chain, '-d', cidr, '-j', 'ACCEPT'],
-        ['iptables', '-A', dns_chain, '-d', cidr, '-j', 'ACCEPT'],
-    ]
+    if deny_all and ports is not None:
+        cmds.append(['iptables', '-C', dns_chain, '-d', cidr, '-j', 'REJECT'])
+        cmds.append(['iptables', '-A', dns_chain, '-d', cidr, '-j', 'REJECT'])
+    return cmds
 
 
 def apply_egress_policy(sid, box_ip, policy):
@@ -205,7 +271,7 @@ def remove_egress_policy(sid, box_ip=None):
         listed = subprocess.run(['iptables', '-S', 'DOCKER-USER'], capture_output=True, text=True)
         if listed.returncode == 0:
             for line in listed.stdout.splitlines():
-                if f' -j {chain}' in line and line.startswith('-A DOCKER-USER '):
+                if line.startswith('-A DOCKER-USER ') and line.rstrip().endswith(f' -j {chain}'):
                     parts = line.split()
                     subprocess.run(['iptables', '-D', 'DOCKER-USER', *parts[2:]],
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -215,23 +281,32 @@ def remove_egress_policy(sid, box_ip=None):
 
 
 def allow_resolved_ips(sid, policy, host, addresses, runner=None):
-    """Permit resolved IPv4 addresses for an allowed DNS lookup under `enforce` mode."""
+    """Apply resolved IPv4 allow/deny rules for a DNS lookup under `enforce` mode."""
     if policy is None or policy.mode != 'enforce' or not sid or not addresses:
         return []
     applied = []
     exec_fn = runner or subprocess.run
-    for address in addresses:
-        allowed, ports = policy.allowed_ports_for_resolved_ip(host, address)
-        if not allowed:
-            continue
-        cmds = build_resolved_ip_commands(sid, address, ports=ports)
-        # Paired as (-C check, -A append).
-        for idx in range(0, len(cmds), 2):
-            check_cmd, add_cmd = cmds[idx], cmds[idx + 1]
-            res = exec_fn(check_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            if getattr(res, 'returncode', 1) != 0:
-                exec_fn(add_cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                applied.append(add_cmd)
+    with _ALLOW_IPS_LOCK:
+        for address in addresses:
+            allowed, allow_ports, deny_ports = policy.resolved_ip_port_rules(host, address)
+            deny_all = deny_ports is None
+            effective_denied = () if deny_ports is None else deny_ports
+            if not allowed and not effective_denied and not deny_all:
+                continue
+            cmds = build_resolved_ip_commands(
+                sid,
+                address,
+                ports=allow_ports,
+                denied_ports=effective_denied,
+                deny_all=deny_all,
+            )
+            # Paired as (-C check, -A/-I rule).
+            for idx in range(0, len(cmds), 2):
+                check_cmd, add_cmd = cmds[idx], cmds[idx + 1]
+                res = exec_fn(check_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                if getattr(res, 'returncode', 1) != 0:
+                    exec_fn(add_cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    applied.append(add_cmd)
     return applied
 
 

@@ -223,40 +223,80 @@ class EgressPolicy:
             reason=reason,
         )
 
-    def allowed_ports_for_resolved_ip(self, host: str, ip: str) -> tuple[bool, tuple[int, ...] | None]:
-        """Return `(allowed, ports)` for an IP resolved from an allowed DNS lookup.
+    def resolved_ip_port_rules(
+        self,
+        host: str,
+        ip: str,
+    ) -> tuple[bool, tuple[int, ...] | None, tuple[int, ...] | None]:
+        """Return `(allowed, allow_ports, deny_ports)` for a resolved `(host, ip)`.
 
-        `ports is None` means all ports are permitted for this IP; a tuple of
-        ints restricts iptables dynamic allow entries to those ports.
+        - `allow_ports is None`: all ports not in `deny_ports` are allowed.
+        - `allow_ports` is a tuple of ints: only those specific ports are allowed.
+        - `deny_ports is None`: all ports not in `allow_ports` are denied (explicit
+          catch-all `REJECT` needed because `default == 'allow'` or a lower-priority
+          static `allow` rule matches `ip`).
+        - `deny_ports` is a tuple of ints: those specific ports are denied before
+          any broader allow or catch-all rule.
         """
         addr = _parse_eval_ip(ip)
         resolved_host = _resolve_eval_host(host, None, None)
         if addr is None or _find_rejected_block(addr) is not None or not resolved_host:
-            return False, ()
+            return False, (), ()
 
         allowed_ports: set[int] = set()
         denied_ports: set[int] = set()
-        for rule in self.rules:
+        catchall: str | None = None
+        catchall_idx: int | None = None
+        for idx, rule in enumerate(self.rules):
             if rule.domain is not None and not _domain_matches(rule.domain, resolved_host):
                 continue
             if rule.network is not None and not _ip_in_network(addr, rule.network):
                 continue
             if rule.ports is None:
-                if rule.action == 'deny':
-                    return (True, tuple(sorted(allowed_ports))) if allowed_ports else (False, ())
-                return (True, None) if not denied_ports else (True, tuple(sorted(allowed_ports)))
+                catchall = rule.action
+                catchall_idx = idx
+                break
             if rule.action == 'deny':
-                denied_ports.update(rule.ports)
+                for port in rule.ports:
+                    if port not in allowed_ports:
+                        denied_ports.add(port)
             else:
                 for port in rule.ports:
                     if port not in denied_ports:
                         allowed_ports.add(port)
 
-        if self.default == 'allow' and not denied_ports:
+        if catchall is None:
+            catchall = self.default
+
+        if catchall == 'allow':
+            return True, None, tuple(sorted(denied_ports))
+
+        later_rules = self.rules[catchall_idx + 1:] if catchall_idx is not None else ()
+        needs_explicit_deny = self.default == 'allow' or any(
+            r.action == 'allow' and r.domain is None and (r.network is None or _ip_in_network(addr, r.network))
+            for r in later_rules
+        )
+        deny_result: tuple[int, ...] | None = None if needs_explicit_deny else tuple(sorted(denied_ports))
+        return bool(allowed_ports), tuple(sorted(allowed_ports)), deny_result
+
+    def allowed_ports_for_resolved_ip(self, host: str, ip: str) -> tuple[bool, tuple[int, ...] | None]:
+        """Return `(allowed, ports)` for an IP resolved from an allowed DNS lookup.
+
+        `ports is None` means all ports are permitted for this IP; a tuple of
+        ints restricts iptables dynamic allow entries to those ports.
+        When specific ports are denied under an all-ports allow rule or
+        `default: allow`, callers should use `resolved_ip_port_rules()` so both
+        denied and allowed ports are enforced; this helper returns `(False, ())`
+        rather than an ambiguous `(True, ())` or an unsafe `(True, None)`.
+        """
+        allowed, allow_ports, deny_ports = self.resolved_ip_port_rules(host, ip)
+        if not allowed:
+            return False, ()
+        if allow_ports is None:
+            if deny_ports:
+                return False, ()
             return True, None
-        if allowed_ports:
-            return True, tuple(sorted(allowed_ports))
-        return False, ()
+        return True, allow_ports
 
     def to_dict(self) -> dict[str, Any]:
         """Serialize the normalized policy as a JSON-friendly dictionary."""
