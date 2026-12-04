@@ -57,7 +57,17 @@ export type CallVerification = {
   descendants?: Descendant[];
   /** Where a sandboxed Claude Code's project folder stood after this call. */
   snapshot?: WorkspaceSnapshot | null;
+  /** File access policy violations (`warn` or `deny`) detected for this call. */
+  file_violations?: FileViolation[];
 } & ExecutionFields;
+
+export type FileViolation = {
+  path: string;
+  canonical_path: string;
+  rule: string;
+  action: 'warn' | 'deny';
+  operation?: string | null;
+};
 
 /** A commit in the sandbox's own snapshot history (workspace_snapshots).
  * `too_big` files kept their previous version in it. */

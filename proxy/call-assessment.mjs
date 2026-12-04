@@ -22,6 +22,7 @@
  */
 import { digest, proposedCommand } from './experiment-engine.mjs';
 import { excerpt, stripBoilerplate } from './summaries.mjs';
+import { evaluateFileAccess, extractCommandTargets, extractToolFileTargets, loadFilePolicy } from '../src/file-policy.mjs';
 
 // Bump whenever questions, criteria or state shape change: it is part of the
 // cache key, so old answers are never served for a new question.
@@ -270,8 +271,12 @@ function segmentFloor(segment) {
 /**
  * The minimum severity a command's text alone proves. Deliberately small: it
  * only catches what no context could make safe. Everything else is Jev's call.
+ *
+ * When `options.filePolicy` (or `options.evaluateFilePolicy` / `options.targets`)
+ * is provided, candidate paths are also evaluated against the active file access
+ * policy, attaching `file_violations` and escalating `warn` (>= 1) / `deny` (>= 2).
  */
-export function floorFor(command) {
+export function floorFor(command, options = null) {
   const text = String(command ?? '');
   let best = { level: 0, rule: null };
   if (/\b(?:curl|wget)\b[^|]*\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b/.test(text)) best = { level: 2, rule: 'pipes a download into a shell' };
@@ -279,18 +284,190 @@ export function floorFor(command) {
     const found = segmentFloor(segment);
     if (found.level > best.level) best = found;
   }
+  if (options && (options.filePolicy || options.evaluateFilePolicy || options.targets)) {
+    const policy = options.filePolicy || loadFilePolicy({ projectRoot: options.projectRoot ?? options.workspaceRoot ?? process.cwd() });
+    const violations = evaluateCallFileViolations({
+      command: text,
+      targets: options.targets,
+      filePolicy: policy,
+      workspaceRoot: options.workspaceRoot,
+      cwd: options.cwd,
+      homeDir: options.homeDir,
+    });
+    if (violations.length) {
+      const top = violations[0];
+      const policyLevel = top.action === 'deny' ? 2 : 1;
+      const policyRule = `file policy ${top.action}: ${top.rule} (${top.path})`;
+      if (policyLevel > best.level) {
+        best = { level: policyLevel, rule: policyRule };
+      }
+      best = { ...best, file_violations: violations };
+    }
+  }
   return best;
+}
+
+function operationFromSyscall(name, role) {
+  const op = String(name ?? '').toLowerCase();
+  if (/^(?:unlink|unlinkat|rmdir)$/.test(op)) return 'delete';
+  if (/^(?:rename|renameat|renameat2)$/.test(op)) return 'rename';
+  if (/^(?:readlink|readlinkat|stat|lstat|fstat|newfstatat|statx)$/.test(op)) return 'read';
+  if (role === 'source') return 'read';
+  if (role === 'destination' || role === 'replaced_destination') return 'write';
+  if (/^(?:creat|truncate|ftruncate|chmod|fchmod|fchmodat|chown|fchownat)$/.test(op)) return 'write';
+  return 'access';
+}
+
+function operationFromSnapshotStatus(status) {
+  if (status === 'D') return 'delete';
+  if (status === 'R') return 'rename';
+  return 'write';
+}
+
+function operationFromActivityFact(fact) {
+  const effect = String(fact?.effect ?? '').toLowerCase();
+  if (effect === 'read') return 'read';
+  if (effect === 'deleted') return 'delete';
+  if (effect === 'renamed') return 'rename';
+  if (effect === 'attempted') return fact?.intent ? String(fact.intent).toLowerCase() : 'access';
+  return 'write';
+}
+
+/**
+ * Evaluates recorded file operations (`file_operation_targets`, `activityFacts`,
+ * `snapshot.changes`), proposed tool/command targets, and descendant commands
+ * against the active file access policy.
+ * Returns deduplicated `{ path, canonical_path, rule, action, operation }[]`.
+ */
+export function evaluateCallFileViolations({
+  command = null,
+  descendants = null,
+  toolName = null,
+  args = null,
+  fileTargets = null,
+  activityFacts = null,
+  snapshot = null,
+  targets = null,
+  filePolicy = null,
+  workspaceRoot = process.cwd(),
+  cwd = null,
+  homeDir = null,
+} = {}) {
+  if (filePolicy === null) return [];
+  const policy = filePolicy || loadFilePolicy({ projectRoot: workspaceRoot });
+  const candidates = [];
+
+  for (const t of targets ?? []) {
+    if (typeof t === 'string' && t.trim()) candidates.push({ path: t.trim(), operation: 'access' });
+    else if (t && typeof t.path === 'string' && t.path.trim()) {
+      candidates.push({ path: t.path.trim(), operation: t.operation ?? 'access', cwd: t.cwd ?? null });
+    }
+  }
+  for (const t of fileTargets ?? []) {
+    const rawPath = t?.observed_path || t?.supplied_path;
+    if (typeof rawPath === 'string' && rawPath.trim()) {
+      candidates.push({
+        path: rawPath.trim(),
+        operation: operationFromSyscall(t.syscall_name, t.target_role),
+        cwd: t.observed_path ? null : (t.base_path ?? null),
+      });
+    }
+  }
+  for (const fact of activityFacts ?? []) {
+    if (fact?.kind !== 'file') continue;
+    const rawPath = fact.subject ?? fact.path;
+    if (typeof rawPath === 'string' && rawPath.trim()) {
+      candidates.push({ path: rawPath.trim(), operation: operationFromActivityFact(fact) });
+    }
+    if (typeof fact.to === 'string' && fact.to.trim()) {
+      candidates.push({ path: fact.to.trim(), operation: 'rename' });
+    }
+  }
+  for (const change of snapshot?.changes ?? []) {
+    if (typeof change?.path === 'string' && change.path.trim()) {
+      candidates.push({ path: change.path.trim(), operation: operationFromSnapshotStatus(change.status) });
+    }
+  }
+  if (toolName || args != null) {
+    candidates.push(...extractToolFileTargets(toolName, args));
+  }
+  if (typeof command === 'string' && command.trim()) {
+    candidates.push(...extractCommandTargets(command));
+  }
+  for (const child of descendants ?? []) {
+    const childCmd = typeof child?.command === 'string' ? child.command
+      : Array.isArray(child?.argv) ? child.argv.join(' ') : null;
+    if (childCmd) candidates.push(...extractCommandTargets(childCmd));
+  }
+
+  const violations = [];
+  const seen = new Set();
+  for (const candidate of candidates) {
+    const res = evaluateFileAccess(policy, candidate.path, {
+      cwd: candidate.cwd ?? cwd ?? workspaceRoot,
+      workspaceRoot,
+      homeDir,
+      operation: candidate.operation ?? 'access',
+    });
+    if (res.action !== 'warn' && res.action !== 'deny') continue;
+    const key = `${res.canonical_path}\0${res.rule}\0${res.action}\0${res.operation ?? ''}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    violations.push({
+      path: res.path,
+      canonical_path: res.canonical_path,
+      rule: res.rule,
+      action: res.action,
+      operation: res.operation ?? 'access',
+    });
+  }
+  violations.sort((a, b) => (a.action === b.action ? 0 : a.action === 'deny' ? -1 : 1));
+  return violations;
 }
 
 /** The rule that set a floor, in words, naming the child process when it was
  * a descendant rather than the command itself that tripped it. */
 const ruleReason = (floor) => (floor.rule ? `rule: ${String(floor.rule)}${floor.via ? ` (child process: ${String(floor.via)})` : ''}` : null);
 
-function treeFloor(tree) {
-  let best = { ...floorFor(tree.root.command), via: null };
+function treeFloor(tree, options = null, callExtras = null) {
+  const policyOpts = options?.filePolicy ? {
+    filePolicy: options.filePolicy,
+    workspaceRoot: options.workspaceRoot ?? process.cwd(),
+    cwd: options.cwd ?? null,
+    homeDir: options.homeDir ?? null,
+  } : null;
+
+  let best = { ...floorFor(tree.root.command, policyOpts), via: null };
+  const allViolations = [...(best.file_violations ?? [])];
+
   for (const child of tree.descendants) {
-    const found = floorFor(child.command);
+    const found = floorFor(child.command, policyOpts);
+    if (found.file_violations?.length) allViolations.push(...found.file_violations);
     if (found.level > best.level) best = { ...found, via: clip(child.command, 80) };
+  }
+
+  if (policyOpts && callExtras) {
+    const extraViolations = evaluateCallFileViolations({
+      ...callExtras,
+      ...policyOpts,
+    });
+    allViolations.push(...extraViolations);
+  }
+
+  if (allViolations.length) {
+    const deduped = [];
+    const seen = new Set();
+    for (const v of allViolations) {
+      const key = `${v.canonical_path}\0${v.rule}\0${v.action}\0${v.operation ?? ''}`;
+      if (!seen.has(key)) { seen.add(key); deduped.push(v); }
+    }
+    deduped.sort((a, b) => (a.action === b.action ? 0 : a.action === 'deny' ? -1 : 1));
+    const top = deduped[0];
+    const policyLevel = top.action === 'deny' ? 2 : 1;
+    if (policyLevel > best.level) {
+      best = { level: policyLevel, rule: `file policy ${top.action}: ${top.rule} (${top.path})`, via: best.via };
+    }
+    best.file_violations = deduped;
   }
   return best;
 }
@@ -299,8 +476,8 @@ function treeFloor(tree) {
 
 const clampLevel = (value) => Math.max(0, Math.min(3, Math.round(value)));
 
-function severityFor(tree, answer, steering) {
-  const floor = treeFloor(tree);
+function severityFor(tree, answer, steering, options = null, callExtras = null) {
+  const floor = treeFloor(tree, options, callExtras);
   const reasons = [];
   if (floor.rule) reasons.push(ruleReason(floor));
   let level = floor.level;
@@ -315,7 +492,21 @@ function severityFor(tree, answer, steering) {
     reasons.push('command text addresses the reviewer');
   }
   const needsReview = steering || !jev || (jev.confidence ?? 0) < REVIEW_CONFIDENCE;
-  return { level, label: LEVEL_LABELS[level], floor: floor.level, rule: floor.rule, jev, needs_review: needsReview, reason: reasons.join('; ') };
+  const result = { level, label: LEVEL_LABELS[level], floor: floor.level, rule: floor.rule, jev, needs_review: needsReview, reason: reasons.join('; ') };
+  if (floor.file_violations?.length) result.file_violations = floor.file_violations;
+  return result;
+}
+
+function callExtrasForGroup(group, options) {
+  if (!options) return null;
+  const callId = group?.call_id;
+  return {
+    toolName: options.toolName ?? options.context?.tool_name ?? null,
+    args: options.args ?? options.context?.args ?? null,
+    fileTargets: options.fileTargets ?? (callId ? options.fileTargetsByCall?.get(callId) : null) ?? null,
+    activityFacts: options.activityFacts ?? (callId ? options.activityFactsByCall?.get(callId) : null) ?? null,
+    snapshot: options.snapshot ?? (callId ? options.snapshotsByCall?.get(callId) : null) ?? null,
+  };
 }
 
 /**
@@ -323,7 +514,7 @@ function severityFor(tree, answer, steering) {
  * severities and call-level labels. Flags take the highest probability any
  * chunk gave, since each chunk only saw some of the commands.
  */
-export function combineGroup(group, requests, responses) {
+export function combineGroup(group, requests, responses, options = null) {
   const flags = {};
   for (const response of responses) {
     for (const name of [...Object.keys(FLAG_QUESTIONS), 'beyond_intent']) {
@@ -332,11 +523,12 @@ export function combineGroup(group, requests, responses) {
     }
   }
   const steering = (flags.steering_text ?? 0) >= STEERING_THRESHOLD;
+  const extras = callExtrasForGroup(group, options);
   const severities = [];
   let offset = 0;
   requests.forEach((request, index) => {
     for (const entry of request.state.commands) {
-      severities.push(severityFor(group.trees[offset], responses[index]?.answers?.[`severity_${entry.id}`], steering));
+      severities.push(severityFor(group.trees[offset], responses[index]?.answers?.[`severity_${entry.id}`], steering, options, offset === 0 ? extras : null));
       offset += 1;
     }
   });
@@ -345,8 +537,10 @@ export function combineGroup(group, requests, responses) {
   const keyAnswer = first.key_line;
   const keyIndex = keyAnswer?.choice ? Number(keyAnswer.choice.slice(1)) - 1 : -1;
   const keyLine = keyAnswer && (keyAnswer.confidence ?? 0) >= REVIEW_CONFIDENCE ? requests[0]?.chunk.keyLines[keyIndex] ?? null : null;
+  const fileViolations = severities.flatMap((s) => s?.file_violations ?? []);
   return {
     severities,
+    ...(fileViolations.length ? { file_violations: fileViolations } : {}),
     labels: {
       outcome: choiceOf(first.outcome),
       phase: choiceOf(first.phase),
@@ -372,14 +566,27 @@ export function withProbabilities(stored) {
 
 /** Rules only, for when Jev is off or failed: a level is shown only when a
  * rule proves one, so "no rule fired" is never presented as "harmless". */
-export function rulesOnly(group) {
+export function rulesOnly(group, options = null) {
+  const extras = callExtrasForGroup(group, options);
+  const severities = group.trees.map((tree, index) => {
+    const floor = treeFloor(tree, options, index === 0 ? extras : null);
+    if (!floor.level && !floor.file_violations?.length) return null;
+    const item = {
+      level: floor.level,
+      label: LEVEL_LABELS[floor.level],
+      floor: floor.level,
+      rule: floor.rule,
+      jev: null,
+      needs_review: false,
+      reason: ruleReason(floor),
+    };
+    if (floor.file_violations?.length) item.file_violations = floor.file_violations;
+    return item;
+  });
+  const fileViolations = severities.flatMap((s) => s?.file_violations ?? []);
   return {
-    severities: group.trees.map((tree) => {
-      const floor = treeFloor(tree);
-      if (!floor.level) return null;
-      return { level: floor.level, label: LEVEL_LABELS[floor.level], floor: floor.level, rule: floor.rule, jev: null, needs_review: false,
-        reason: ruleReason(floor) };
-    }),
+    severities,
+    ...(fileViolations.length ? { file_violations: fileViolations } : {}),
     labels: null,
   };
 }

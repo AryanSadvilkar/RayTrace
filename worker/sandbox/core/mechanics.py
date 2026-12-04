@@ -266,7 +266,7 @@ def present(root, path):
     finally:
         os.close(at)
 
-def guardrails(sid, state, restricted=None, watched=None, blocked=None):
+def guardrails(sid, state, restricted=None, watched=None, blocked=None, file_policy=None):
     """Applies a sandbox's restricted files: the new list, or the stored one
     again. The Claude Code hook gets the list at once and refuses the edit
     with the reason. The lock that holds for every tool is put on only while
@@ -288,14 +288,19 @@ def guardrails(sid, state, restricted=None, watched=None, blocked=None):
         watched = kept.get('watched', [])
     if blocked is None:
         blocked = kept.get('blocked', [])
+    if file_policy is None:
+        file_policy = kept.get('file_policy')
     root = subprocess.check_output(['docker', 'volume', 'inspect', '-f', '{{.Mountpoint}}', sid+'-workspace'], text=True).strip()
     running = state['State']['Running']
     for path in set(before) - set(restricted):
         lock(root, path, False)
     read_only = [path for path in restricted if lock(root, path, None if running else True)]
-    lists = json.dumps({'restricted': restricted, 'watched': watched, 'blocked': blocked})
+    payload = {'restricted': restricted, 'watched': watched, 'blocked': blocked}
+    if file_policy is not None:
+        payload['file_policy'] = file_policy
+    lists = json.dumps(payload)
     stored.write_text(lists)
-    if running and (restricted or before or watched or kept.get('watched') or blocked or kept.get('blocked')):
+    if running and (restricted or before or watched or kept.get('watched') or blocked or kept.get('blocked') or file_policy is not None or kept.get('file_policy') is not None):
         write_as_root(sid, GUARDRAILS_IN_SANDBOX, lists.encode())
     return {'hook': bool(running), 'read_only': read_only, 'restricted': restricted, 'watched': watched,
             'missing': [path for path in [*restricted, *watched] if not present(root, path)]}
@@ -311,7 +316,17 @@ def start_container(name):
     below; starting one that already runs is a no-op."""
     run('docker', 'start', name, stdout=subprocess.DEVNULL)
 
-def container_args(name, labels, limits=None, image_name=None, env_volume=False):
+def _validate_deny_mount(dst):
+    """Validates a container path to mask with an empty read-only tmpfs overlay."""
+    if not isinstance(dst, str) or not dst or len(dst) > 512 or '\0' in dst or ',' in dst or any(ch.isspace() for ch in dst):
+        raise ValueError(f'Invalid deny mount target: {dst!r}')
+    parts = PurePosixPath(dst)
+    if not parts.is_absolute() or '..' in parts.parts or str(parts) in ('/', '/workspace', '/home/node', '/tmp'):
+        raise ValueError(f'Unsafe deny mount target: {dst!r}')
+    return str(parts)
+
+
+def container_args(name, labels, limits=None, image_name=None, env_volume=False, deny_mounts=None):
     """`docker create` arguments for one sandbox: gVisor, the sandbox network,
     no capabilities, the agent user, the given limits, its volumes and the
     host's resolver. Projects and forks are made the same way."""
@@ -322,6 +337,9 @@ def container_args(name, labels, limits=None, image_name=None, env_volume=False)
     ]
     if env_volume:
         mounts.append('--mount=type=volume,src='+name+'-env,dst=/opt/env')
+    for dst in deny_mounts or ():
+        clean_dst = _validate_deny_mount(dst)
+        mounts.append(f'--mount=type=tmpfs,dst={clean_dst},readonly,tmpfs-size=0')
     return ['docker', 'create', '--name', name, *labels, '--runtime=raytace-gvisor',
         '--label', 'io.raytace.storage=volumes-v1',
         '--network=raytace-egress', '--cap-drop=ALL', '--security-opt=no-new-privileges',
@@ -354,7 +372,7 @@ def seed_volume(volume_name, source_dir):
     run('cp', '-a', '--reflink=auto', f'{src}/.', mountpoint)
 
 
-def create_container(name, labels, limits=None, image_name=None, env_volume=False, seed_env_dir=None):
+def create_container(name, labels, limits=None, image_name=None, env_volume=False, seed_env_dir=None, deny_mounts=None):
     """The sandbox's volumes (workspace, home, and optionally env) and its container
     (not started); returns its container id."""
     if seed_env_dir is not None:
@@ -364,7 +382,7 @@ def create_container(name, labels, limits=None, image_name=None, env_volume=Fals
         run('docker', 'volume', 'create', *labels, name+'-'+suffix, stdout=subprocess.DEVNULL)
     if seed_env_dir is not None:
         seed_volume(name+'-env', seed_env_dir)
-    return subprocess.check_output(container_args(name, labels, limits, image_name, env_volume=env_volume), text=True).strip()
+    return subprocess.check_output(container_args(name, labels, limits, image_name, env_volume=env_volume, deny_mounts=deny_mounts), text=True).strip()
 
 def image_of(name):
     """The image a sandbox was made from, so its children match it (None: image())."""
@@ -556,7 +574,7 @@ def read_snapshot(project, running):
     except subprocess.CalledProcessError:
         raise SystemExit("RayTrace: this sandbox's snapshot history could not be read.") from None
 
-def create(sid, archive=None, limits=None, expect_release=None, env_volume=False, seed_env_dir=None):
+def create(sid, archive=None, limits=None, expect_release=None, env_volume=False, seed_env_dir=None, deny_mounts=None):
     """A new project sandbox, optionally importing a staged import archive into
     /workspace. When `env_volume=True` (or `seed_env_dir` is given), mounts a
     third `<sid>-env` volume at `/opt/env` and seeds it via reflink when given.
@@ -573,7 +591,7 @@ def create(sid, archive=None, limits=None, expect_release=None, env_volume=False
         validate_archive(archive)
     preflight()
     if expect_release is None:
-        cid = create_container(sid, ['--label', LABEL+'='+sid], limits, env_volume=env_volume, seed_env_dir=seed_env_dir)
+        cid = create_container(sid, ['--label', LABEL+'='+sid], limits, env_volume=env_volume, seed_env_dir=seed_env_dir, deny_mounts=deny_mounts)
         return finish_create(sid, archive, cid)
     with release.lock(shared=True):
         active = release.active()
@@ -581,7 +599,7 @@ def create(sid, archive=None, limits=None, expect_release=None, env_volume=False
             raise SystemExit(f'RayTrace: this host runs release {(active or {}).get("id") or "none"}, '
                              f'not {expect_release}; no sandbox was created.')
         cid = create_container(sid, ['--label', LABEL+'='+sid, '--label', release.LABEL+'='+expect_release],
-                               limits, active['image'], env_volume=env_volume, seed_env_dir=seed_env_dir)
+                               limits, active['image'], env_volume=env_volume, seed_env_dir=seed_env_dir, deny_mounts=deny_mounts)
     return finish_create(sid, archive, cid)
 
 def finish_create(sid, archive, cid):
@@ -729,6 +747,7 @@ def _read_stored_guardrails(sid):
                 'restricted': list(data.get('restricted') or []),
                 'watched': list(data.get('watched') or []),
                 'blocked': list(data.get('blocked') or []),
+                'file_policy': data.get('file_policy'),
             }
     except (OSError, ValueError):
         pass
@@ -913,23 +932,26 @@ def branch(parent_sid, child_sid, *, limits=None, expect_release=None,
             inherited_guardrails.get('restricted')
             or inherited_guardrails.get('watched')
             or inherited_guardrails.get('blocked')
+            or inherited_guardrails.get('file_policy') is not None
         ):
             restricted = list(inherited_guardrails.get('restricted') or [])
             watched = list(inherited_guardrails.get('watched') or [])
             blocked = list(inherited_guardrails.get('blocked') or [])
+            file_policy = inherited_guardrails.get('file_policy')
+            extra_kw = {'file_policy': file_policy} if file_policy is not None else {}
             if child_running:
                 if restricted:
                     # Stop briefly so restricted files get OS-level immutable lock before the agent runs.
                     run('docker', 'stop', '-t', '3', child_sid, stdout=subprocess.DEVNULL)
-                    guardrails(child_sid, inspect(child_sid), restricted=restricted, watched=watched, blocked=blocked)
+                    guardrails(child_sid, inspect(child_sid), restricted=restricted, watched=watched, blocked=blocked, **extra_kw)
                     if want_started:
                         start(child_sid)
                     else:
                         child_running = False
                 else:
-                    guardrails(child_sid, inspect(child_sid), restricted=restricted, watched=watched, blocked=blocked)
+                    guardrails(child_sid, inspect(child_sid), restricted=restricted, watched=watched, blocked=blocked, **extra_kw)
             else:
-                guardrails(child_sid, inspect(child_sid), restricted=restricted, watched=watched, blocked=blocked)
+                guardrails(child_sid, inspect(child_sid), restricted=restricted, watched=watched, blocked=blocked, **extra_kw)
 
     if want_started and not child_running:
         start(child_sid)
@@ -1190,6 +1212,11 @@ def set_guardrails(sid, state, sent):
     if blocked is not None and not (isinstance(blocked, list) and len(blocked) <= 200 and all(
             isinstance(name, str) and re.fullmatch(r'[A-Za-z0-9._+-]{1,64}', name) and name not in ('.', '..') for name in blocked)):
         raise ValueError('Invalid blocked list')
+    file_policy = sent.get('file_policy')
+    if file_policy is not None and not isinstance(file_policy, dict):
+        raise ValueError('Invalid file_policy')
+    if file_policy is not None:
+        return guardrails(sid, state, lists['restricted'], lists['watched'], blocked, file_policy=file_policy)
     return guardrails(sid, state, lists['restricted'], lists['watched'], blocked)
 
 ACTIONS = ['create', 'branch', 'exec', 'collect-snapshots', 'list', 'start', 'shell', 'stop', 'delete',
@@ -1219,6 +1246,7 @@ def main(extra_actions=None, branch_auth_policy=None, argv=None):
     parser.add_argument('--since', type=int, default=0, help='activity: from this epoch ms')
     parser.add_argument('--until', type=int, default=0, help='activity: up to this epoch ms')
     parser.add_argument('--forget-evidence', action='store_true', help='delete: also delete what the collector recorded for it')
+    parser.add_argument('--deny-mount', action='append', default=[], help='create: container path to mask with a read-only empty tmpfs')
     parser.add_argument('--agent', choices=sorted(AGENTS), help='shell: start this agent first, without approval prompts; its exit leaves the shell')
     opts = parser.parse_args(argv)
     if opts.action in extra_actions and not opts.id:
@@ -1237,7 +1265,7 @@ def main(extra_actions=None, branch_auth_policy=None, argv=None):
         if staged:
             opts.archive = stage_archive(opts.id)
         try:
-            return print(create(opts.id, opts.archive, expect_release=opts.release))
+            return print(create(opts.id, opts.archive, expect_release=opts.release, deny_mounts=opts.deny_mount or None))
         finally:
             if staged:
                 Path(opts.archive).unlink(missing_ok=True)

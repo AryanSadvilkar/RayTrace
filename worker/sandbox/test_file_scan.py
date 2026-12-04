@@ -78,6 +78,22 @@ class ScanV2Tests(unittest.TestCase):
         self.assertIn('untested', by_path['src/plainHub.js']['flags'])
         self.assertEqual(by_path['src/plainHub.js']['level'], 4)
 
+    def test_file_policy_yaml_elevates_warn_and_deny_paths(self):
+        result, by_path = scan({
+            '.raytrace/files.yaml': 'rules:\n  - pattern: "**/.env.example"\n    action: allow\n  - pattern: "secrets/**"\n    action: deny\n  - pattern: "src/config.js"\n    action: warn\n',
+            '.env.example': 'PORT=3000\n',
+            'secrets/prod.txt': 'top-secret\n',
+            'src/config.js': 'export const ok = true;\n',
+            'src/helper.js': 'export const helper = 1;\n',
+        })
+        self.assertEqual(by_path['secrets/prod.txt']['level'], 5)
+        self.assertIn('policy_deny', by_path['secrets/prod.txt']['flags'])
+        self.assertEqual(by_path['src/config.js']['level'], 4)
+        self.assertIn('policy_warn', by_path['src/config.js']['flags'])
+        self.assertEqual(by_path['src/helper.js']['level'], 1)
+        self.assertEqual(result['summary']['file_policy']['denied'], 1)
+        self.assertEqual(result['summary']['file_policy']['warned'], 1)
+
 
 if __name__ == '__main__':
     unittest.main()

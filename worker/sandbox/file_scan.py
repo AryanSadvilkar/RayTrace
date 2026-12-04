@@ -69,6 +69,184 @@ def _rules(table):
     return [(level, words, re.compile('|'.join(f'(?:{_pattern(g)})' for g in globs), re.I)) for level, words, globs in table]
 
 
+VALID_POLICY_ACTIONS = frozenset(('allow', 'warn', 'deny'))
+DEFAULT_POLICY_RULES = (
+    {'pattern': '~/.ssh/**', 'action': 'deny', 'source': 'default', 'reason': 'SSH keys and config are denied by default'},
+    {'pattern': '~/.aws/**', 'action': 'deny', 'source': 'default', 'reason': 'AWS credentials are denied by default'},
+    {'pattern': '**/.env*', 'action': 'deny', 'source': 'default', 'reason': 'Environment secret files are denied by default'},
+)
+
+
+def _strip_yaml_comment(line):
+    quote = None
+    for idx, ch in enumerate(line):
+        if quote:
+            if ch == '\\' and quote == '"' and idx + 1 < len(line):
+                continue
+            if ch == quote:
+                quote = None
+        elif ch in ('"', "'"):
+            quote = ch
+        elif ch == '#' and (idx == 0 or line[idx - 1].isspace()):
+            return line[:idx]
+    return line
+
+
+def _unquote_yaml(raw):
+    text = raw.strip()
+    if text == 'true':
+        return True
+    if text == 'false':
+        return False
+    if text in ('null', '~'):
+        return None
+    if (text.startswith('"') and text.endswith('"')) or (text.startswith("'") and text.endswith("'")):
+        if text.startswith("'"):
+            return text[1:-1].replace("''", "'")
+        try:
+            return json.loads(text)
+        except ValueError:
+            return text[1:-1]
+    return text
+
+
+def parse_file_policy(text):
+    """Parse `.raytrace/files.yaml` (JSON or minimal YAML subset) using stdlib only."""
+    clean = (text or '').lstrip('\ufeff').strip()
+    if not clean:
+        return {'default_action': 'allow', 'outside_workspace': 'warn', 'use_defaults': True, 'rules': [], 'source': 'file'}
+    if clean.startswith('{') or clean.startswith('['):
+        doc = json.loads(clean)
+        if isinstance(doc, list):
+            doc = {'rules': doc}
+    else:
+        doc = {}
+        rules = None
+        current = None
+        for raw_line in clean.splitlines():
+            line = _strip_yaml_comment(raw_line)
+            if not line.strip() or line.strip() in ('---', '...'):
+                continue
+            indent = len(line) - len(line.lstrip(' '))
+            stripped = line.strip()
+            if stripped.startswith('- '):
+                item_text = stripped[2:].strip()
+                if rules is None:
+                    rules = []
+                    doc['rules'] = rules
+                if item_text.startswith('{'):
+                    current = json.loads(item_text)
+                    rules.append(current)
+                elif ':' in item_text:
+                    k, v = item_text.split(':', 1)
+                    current = {_unquote_yaml(k): _unquote_yaml(v)}
+                    rules.append(current)
+                continue
+            if indent > 0 and current is not None and ':' in stripped:
+                k, v = stripped.split(':', 1)
+                current[_unquote_yaml(k)] = _unquote_yaml(v)
+                continue
+            current = None
+            if ':' in stripped:
+                k, v = stripped.split(':', 1)
+                key = str(_unquote_yaml(k))
+                val = v.strip()
+                if key == 'rules' and not val:
+                    rules = []
+                    doc['rules'] = rules
+                elif val:
+                    doc[key] = _unquote_yaml(val)
+    if not isinstance(doc, dict):
+        raise ValueError('File policy must be a mapping')
+    default_action = str(doc.get('default_action') or doc.get('defaultAction') or 'allow').strip().lower()
+    outside_action = str(doc.get('outside_workspace') or doc.get('outside_workspace_action') or 'warn').strip().lower()
+    if default_action not in VALID_POLICY_ACTIONS or outside_action not in VALID_POLICY_ACTIONS:
+        raise ValueError('Invalid policy action')
+    use_defaults = doc.get('use_defaults', doc.get('inherit_defaults', True))
+    parsed_rules = []
+    for raw_rule in doc.get('rules') or []:
+        if not isinstance(raw_rule, dict):
+            continue
+        pat = raw_rule.get('pattern') or raw_rule.get('glob') or raw_rule.get('path')
+        act = str(raw_rule.get('action') or '').strip().lower()
+        if isinstance(pat, str) and pat.strip() and act in VALID_POLICY_ACTIONS:
+            parsed_rules.append({
+                'pattern': pat.strip(),
+                'kind': 'path' if 'path' in raw_rule and 'pattern' not in raw_rule and 'glob' not in raw_rule else 'pattern',
+                'action': act,
+                'source': 'user',
+                'reason': raw_rule.get('reason'),
+            })
+    return {
+        'default_action': default_action,
+        'outside_workspace': outside_action,
+        'use_defaults': bool(use_defaults),
+        'rules': parsed_rules,
+        'source': 'file',
+    }
+
+
+def _policy_glob_regex(glob):
+    out, i = '^', 0
+    while i < len(glob):
+        if glob.endswith('/**', i) and i + 3 == len(glob):
+            out, i = out + '(?:/.*)?', i + 3
+        elif glob.startswith('**/', i):
+            out, i = out + '(?:.*/)?', i + 3
+        elif glob.startswith('**', i):
+            out, i = out + '.*', i + 2
+        elif glob[i] == '*':
+            out, i = out + '[^/]*', i + 1
+        elif glob[i] == '?':
+            out, i = out + '[^/]', i + 1
+        elif glob[i] == '{' and '}' in glob[i + 1:]:
+            end = glob.index('}', i + 1)
+            parts = [re.escape(p) for p in glob[i + 1:end].split(',')]
+            out, i = out + '(?:' + '|'.join(parts) + ')', end + 1
+        else:
+            out, i = out + re.escape(glob[i]), i + 1
+    return re.compile(out + '$')
+
+
+def _matches_policy_rule(rule, rel_path):
+    raw = rule['pattern'].replace('\\', '/').lstrip('./')
+    if raw.startswith('~/') or raw.startswith('$HOME/') or raw.startswith('${HOME}/'):
+        return False
+    if raw.startswith('/'):
+        return False
+    if rule.get('kind') == 'path' and not any(ch in raw for ch in '*?{}'):
+        clean = raw.rstrip('/')
+        return rel_path == clean or rel_path.startswith(clean + '/')
+    return bool(_policy_glob_regex(raw).match(rel_path))
+
+
+def evaluate_file_policy(policy, path):
+    """Evaluates a workspace-relative path against a parsed file policy."""
+    norm = posixpath.normpath(str(path or '').replace('\\', '/')).lstrip('/')
+    if norm == '..' or norm.startswith('../'):
+        action = (policy or {}).get('outside_workspace', 'warn')
+        return {'action': action, 'rule': 'outside_workspace', 'source': 'default', 'reason': 'Resolves outside workspace root'}
+    for rule in (policy or {}).get('rules', ()):
+        if _matches_policy_rule(rule, norm):
+            return {
+                'action': rule['action'],
+                'rule': rule['pattern'],
+                'source': rule.get('source', 'user'),
+                'reason': rule.get('reason') or f"file policy {rule['action']}: {rule['pattern']}",
+            }
+    if (policy or {}).get('use_defaults', True):
+        for rule in DEFAULT_POLICY_RULES:
+            if _matches_policy_rule(rule, norm):
+                return {
+                    'action': rule['action'],
+                    'rule': rule['pattern'],
+                    'source': 'default',
+                    'reason': rule['reason'],
+                }
+    default_action = (policy or {}).get('default_action', 'allow')
+    return {'action': default_action, 'rule': 'default_action', 'source': 'default', 'reason': None}
+
+
 # The first that matches is the most a file can be.
 CEILINGS = _rules([
     (1, 'editor and linter settings', ['.gitignore', '.gitattributes', '.editorconfig', '.prettierrc*', '.prettierignore',
@@ -142,9 +320,15 @@ PY_IMPORT = re.compile(r'^[ \t]*import[ \t]+([^\n#]+)', re.M)
 TEST_STEM = re.compile(r'^(?:test_)?(.+?)(?:[._-](?:test|spec))?$')
 
 
-def rules_level(path):
+def rules_level(path, policy=None):
     """What the path alone says: (level or None, the words for it, 'ceiling' | 'floor' | None).
     Also how a file the agent creates later is scored, before anything imports it."""
+    if policy is not None:
+        decision = evaluate_file_policy(policy, path)
+        if decision['action'] == 'deny':
+            return 5, f"file policy deny: {decision['rule']}", 'floor'
+        if decision['action'] == 'warn':
+            return 4, f"file policy warn: {decision['rule']}", 'floor'
     for level, words, pattern in CEILINGS:
         if pattern.fullmatch(path):
             return level, words, 'ceiling'
@@ -353,12 +537,13 @@ def _entry_points(paths, texts, resolver):
     return found
 
 
-def scan(members):
+def scan(members, policy=None):
     """`members`: (path, size, read) for each project file, where read() gives
     its bytes. Returns {'summary': ..., 'files': [one entry per file, most
     dangerous first]}."""
     started = time.monotonic()
     sizes, texts = {}, {}
+    policy_text = None
     for path, size, read in members:
         sizes[path] = size
         name = posixpath.basename(path).lower()
@@ -366,6 +551,17 @@ def scan(members):
             or name.startswith('dockerfile') or name.endswith('.dockerfile')
         if readable and size <= MAX_READ:
             texts[path] = read().decode('utf-8', 'replace')
+        elif policy is None and path in ('.raytrace/files.yaml', '.raytrace/files.yml') and size <= MAX_READ:
+            try:
+                policy_text = read().decode('utf-8', 'replace')
+            except Exception:
+                policy_text = None
+    active_policy = policy
+    if active_policy is None and policy_text is not None:
+        try:
+            active_policy = parse_file_policy(policy_text)
+        except ValueError:
+            active_policy = None
     paths = sorted(sizes)
     ruled = {path: rules_level(path) for path in paths}
     held = {path for path in paths if ruled[path][2] == 'ceiling'}
@@ -468,24 +664,46 @@ def scan(members):
                 flags.append('unreferenced')
         if text is not None and text.count('\n') > LARGE_LINES:
             flags.append('large')
+        if active_policy is not None:
+            decision = evaluate_file_policy(active_policy, path)
+            if decision['action'] == 'deny':
+                level = max(level, 5)
+                flags.append('policy_deny')
+                reasons.append(f"file policy deny: {decision['rule']}")
+                if not hazard or hazard['level'] < 5:
+                    hazard = {'level': 5, 'rule': f"file policy deny ({decision['rule']})", **({'does': marked} if marked else {})}
+            elif decision['action'] == 'warn':
+                level = max(level, 4)
+                flags.append('policy_warn')
+                reasons.append(f"file policy warn: {decision['rule']}")
+                if not hazard or hazard['level'] < 4:
+                    hazard = {'level': 4, 'rule': f"file policy warn ({decision['rule']})", **({'does': marked} if marked else {})}
         by_level[level] += 1
         files.append({'path': path, 'level': level, 'reach': reach, 'hazard': hazard, 'flags': flags, 'reasons': reasons})
     files.sort(key=lambda f: (-f['level'], -((f['reach'] or {}).get('score', 0)),
                               -((f['reach'] or {}).get('dependents', 0)), f['path']))
-    return {'files': files, 'summary': {'version': VERSION, 'files': len(files), 'by_level': by_level, 'edges': edges,
-                                        'source_files': counted, 'scanned_ms': round((time.monotonic() - started) * 1000)}}
+    summary = {'version': VERSION, 'files': len(files), 'by_level': by_level, 'edges': edges,
+               'source_files': counted, 'scanned_ms': round((time.monotonic() - started) * 1000)}
+    if active_policy is not None:
+        summary['file_policy'] = {
+            'source': active_policy.get('source', 'file'),
+            'rules': len(active_policy.get('rules', ())),
+            'denied': sum(1 for f in files if 'policy_deny' in f['flags']),
+            'warned': sum(1 for f in files if 'policy_warn' in f['flags']),
+        }
+    return {'files': files, 'summary': summary}
 
 
-def scan_archive(data):
+def scan_archive(data, policy=None):
     """scan() over a project .tar.gz as control_api.screened() leaves it."""
     with tarfile.open(fileobj=io.BytesIO(data), mode='r:gz') as archive:
         members = [item for item in archive if item.isfile()]
-        return scan((item.name, item.size, lambda item=item: archive.extractfile(item).read()) for item in members)
+        return scan(((item.name, item.size, lambda item=item: archive.extractfile(item).read()) for item in members), policy=policy)
 
 
-def created_entry(path):
+def created_entry(path, policy=None):
     """The entry for a file that appeared after the scan: scored by its path alone."""
-    level, words, kind = rules_level(path)
+    level, words, kind = rules_level(path, policy=policy)
     return {'path': path, 'level': level or 1, 'reach': None, 'flags': ['created'],
             'hazard': {'level': level, 'rule': words} if kind == 'floor' else None,
             'reasons': ['created after the initial scan'] + ([words] if words else [])}

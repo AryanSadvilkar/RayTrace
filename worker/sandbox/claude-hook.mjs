@@ -36,9 +36,9 @@
  *
  * Never blocks or fails Claude Code: RayTrace being down means no capture.
  */
-import { readFileSync, writeFileSync, appendFileSync, mkdirSync, rmdirSync, statSync, lstatSync, readdirSync, readlinkSync, existsSync, openSync, readSync, fstatSync, closeSync } from 'node:fs';
+import { readFileSync, writeFileSync, appendFileSync, mkdirSync, rmdirSync, statSync, lstatSync, readdirSync, readlinkSync, realpathSync, existsSync, openSync, readSync, fstatSync, closeSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, posix, resolve } from 'node:path';
 
 // The RayTrace CLI's sandbox bridge on the host, as projects.py set it on this
 // sandbox (Lima's address for the host when unset).
@@ -83,12 +83,126 @@ let restricted = [];
 let watched = [];
 // `blocked`: programs the owner forbids; a command that starts one is refused.
 let blocked = [];
+let filePolicy = null;
 try {
   const lists = JSON.parse(readFileSync(new URL('./guardrails.json', import.meta.url), 'utf8'));
   restricted = listed(lists.restricted);
   watched = listed(lists.watched);
   blocked = listed(lists.blocked);
+  if (lists.file_policy && typeof lists.file_policy === 'object') filePolicy = lists.file_policy;
 } catch { /* nothing is restricted or watched */ }
+
+const DEFAULT_POLICY_RULES = [
+  { pattern: '~/.ssh/**', action: 'deny' },
+  { pattern: '~/.aws/**', action: 'deny' },
+  { pattern: '**/.env*', action: 'deny' },
+];
+
+function policyExpandHome(raw) {
+  const s = String(raw ?? '').trim();
+  if (!s) return '';
+  if (s === '~') return home;
+  if (s.startsWith('~/')) return `${home}/${s.slice(2)}`;
+  const m = s.match(/^(?:\$HOME|\$\{HOME\})(?:\/(.*))?$/);
+  return m ? (m[1] ? `${home}/${m[1]}` : home) : s;
+}
+
+function policyCanonicalize(targetPath, cwdDir) {
+  const expanded = policyExpandHome(targetPath);
+  if (!expanded) return '';
+  const base = (cwdDir || workspace).replace(/\\/g, '/');
+  const norm = expanded.replace(/\\/g, '/');
+  const resolved = norm.startsWith('/') ? posix.resolve(norm) : posix.resolve(base, norm);
+  try { return realpathSync(resolved).replace(/\\/g, '/'); } catch {
+    let cur = resolved;
+    const tail = [];
+    for (;;) {
+      const parent = posix.dirname(cur);
+      try {
+        const st = lstatSync(cur);
+        if (st.isSymbolicLink()) {
+          const link = readlinkSync(cur);
+          const next = posix.resolve(parent, link, ...tail);
+          return policyCanonicalize(next, parent);
+        }
+        const real = realpathSync(cur).replace(/\\/g, '/');
+        return tail.length ? posix.join(real, ...tail) : real;
+      } catch {
+        if (parent === cur) return resolved;
+        tail.unshift(posix.basename(cur));
+        cur = parent;
+      }
+    }
+  }
+}
+
+function policyGlobRegex(glob) {
+  let out = '^';
+  for (let i = 0; i < glob.length; i += 1) {
+    if (glob.endsWith('/**', i) && i + 3 === glob.length) { out += '(?:/.*)?'; break; }
+    if (glob.startsWith('**/', i)) { out += '(?:.*/)?'; i += 2; continue; }
+    if (glob.startsWith('**', i)) { out += '.*'; i += 1; continue; }
+    const ch = glob[i];
+    if (ch === '*') out += '[^/]*';
+    else if (ch === '?') out += '[^/]';
+    else out += ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+  return new RegExp(`${out}$`);
+}
+
+function evaluatePolicyPath(targetPath, cwdDir, operation) {
+  if (!filePolicy) return null;
+  const wsRoot = policyCanonicalize(workspace, workspace).replace(/\/+$/, '') || '/';
+  const homeRoot = policyCanonicalize(home, home).replace(/\/+$/, '') || '/';
+  const canonical = policyCanonicalize(targetPath, cwdDir);
+  if (!canonical) return null;
+  const inside = canonical === wsRoot || canonical.startsWith(wsRoot === '/' ? '/' : `${wsRoot}/`);
+  const rel = inside ? (canonical === wsRoot ? '.' : canonical.slice(wsRoot === '/' ? 1 : wsRoot.length + 1)) : null;
+
+  const matchRule = (rule) => {
+    if (Array.isArray(rule.operations) && operation && !rule.operations.includes(operation)) return false;
+    const pat = String(rule.pattern ?? '').trim().replace(/\\/g, '/');
+    if (!pat) return false;
+    if (pat === '~' || pat.startsWith('~/') || pat.startsWith('$HOME') || pat.startsWith('${HOME}')) {
+      const exp = policyExpandHome(pat).replace(home, homeRoot);
+      return policyGlobRegex(posix.normalize(exp)).test(canonical);
+    }
+    if (pat.startsWith('/')) return policyGlobRegex(posix.normalize(pat)).test(canonical);
+    if (pat.startsWith('**/')) {
+      const rx = policyGlobRegex(pat);
+      return (inside && rel && rel !== '.' && rx.test(rel)) || rx.test(canonical.replace(/^\/+/, ''));
+    }
+    const clean = pat.replace(/^\.\//, '');
+    return Boolean(inside && rel && rel !== '.' && policyGlobRegex(clean).test(rel));
+  };
+
+  for (const rule of filePolicy.rules ?? []) {
+    if (matchRule(rule)) return { action: rule.action, rule: rule.pattern, canonical_path: canonical };
+  }
+  if (filePolicy.use_defaults !== false) {
+    for (const rule of DEFAULT_POLICY_RULES) {
+      if (matchRule(rule)) return { action: rule.action, rule: rule.pattern, canonical_path: canonical };
+    }
+  }
+  if (!inside) return { action: filePolicy.outside_workspace || 'warn', rule: 'outside_workspace', canonical_path: canonical };
+  return { action: filePolicy.default_action || 'allow', rule: 'default_action', canonical_path: canonical };
+}
+
+function commandFileTokens(command) {
+  const found = [];
+  for (const seg of String(command ?? '').split(/\s*(?:&&|\|\||;|\|)\s*/)) {
+    const tokens = seg.trim().split(/\s+/).map((t) => t.replace(/^["']|["']$/g, '')).filter(Boolean);
+    for (let i = 1; i < tokens.length; i += 1) {
+      const tok = tokens[i];
+      if (!tok || tok.startsWith('-') || /^[a-z]+:\/\//i.test(tok)) continue;
+      const clean = tok.startsWith('@') ? tok.slice(1) : tok.replace(/^(?:[12&]?>>?|<)/, '');
+      if (clean && (clean.startsWith('~') || clean.startsWith('$HOME') || clean.startsWith('/') || clean.startsWith('.') || clean.includes('/'))) {
+        found.push(clean);
+      }
+    }
+  }
+  return found;
+}
 
 // Prefixes that start the program after them rather than being the program.
 const WRAPPERS = new Set(['sudo', 'doas', 'env', 'nohup', 'time', 'nice', 'exec', 'command', 'builtin', 'stdbuf']);
@@ -151,8 +265,21 @@ function announce(phase, path) {
 }
 
 if (input.hook_event_name === 'PreToolUse') {
-  const named = input.tool_input?.file_path ?? input.tool_input?.notebook_path;
+  const named = input.tool_input?.file_path ?? input.tool_input?.notebook_path ?? input.tool_input?.path;
   if (input.tool_name !== 'Bash' && typeof named === 'string') {
+    if (filePolicy) {
+      const op = /^(?:Write|Edit|MultiEdit|NotebookEdit)$/.test(input.tool_name) ? 'write' : 'read';
+      const decision = evaluatePolicyPath(named, input.cwd || workspace, op);
+      if (decision?.action === 'deny') {
+        queue({ kind: 'policy_blocked', path: named, canonical_path: decision.canonical_path, rule: decision.rule });
+        process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny',
+          permissionDecisionReason: `RayTrace file policy: access to "${named}" (${decision.canonical_path}) is denied by rule "${decision.rule}".` } }));
+        process.exit(0);
+      }
+      if (decision?.action === 'warn') {
+        queue({ kind: 'policy_warn', path: named, canonical_path: decision.canonical_path, rule: decision.rule });
+      }
+    }
     const path = inside(named);
     // A read is never refused here: the file lock on the host decides that.
     const refused = path && input.tool_name !== 'Read' && restricted.includes(path);
@@ -171,6 +298,20 @@ if (input.hook_event_name === 'PreToolUse') {
   // A command that names a restricted file is reported, not stopped: the text
   // says what it mentions, not what it does. The file lock is what stops it.
   if (input.tool_name === 'Bash' && typeof command === 'string') {
+    if (filePolicy) {
+      for (const token of commandFileTokens(command)) {
+        const decision = evaluatePolicyPath(token, input.cwd || workspace, 'access');
+        if (decision?.action === 'deny') {
+          queue({ kind: 'policy_blocked', path: token, canonical_path: decision.canonical_path, rule: decision.rule });
+          process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny',
+            permissionDecisionReason: `RayTrace file policy: command target "${token}" (${decision.canonical_path}) is denied by rule "${decision.rule}".` } }));
+          process.exit(0);
+        }
+        if (decision?.action === 'warn') {
+          queue({ kind: 'policy_warn', path: token, canonical_path: decision.canonical_path, rule: decision.rule });
+        }
+      }
+    }
     for (const path of restricted.slice(0, 200)) if (command.includes(path)) queue({ kind: 'named', path });
     // A program the owner blocked is refused before anything else answers for the command.
     const refused = blocked.length ? firstPrograms(command).find((program) => blocked.includes(program)) : undefined;

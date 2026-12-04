@@ -22,6 +22,7 @@ import { ensureToken } from '../proxy/local-token.mjs';
 import { viewerTokenFor } from '../proxy/request-policy.mjs';
 import { LIMA_VERSION, canDownload, checks, downloadLima, findLima } from './lima.mjs';
 import { maybeStarPrompt } from './star.mjs';
+import { loadFilePolicy, sandboxDenyMaskSpec } from './file-policy.mjs';
 
 const say = (line = '') => console.log(line);
 const VM = 'raytrace';
@@ -222,20 +223,35 @@ export function sandboxName(flags, root) {
   return name;
 }
 
-export async function create(name, { root, files, skipped, total, archive }) {
+export async function create(name, { root, files, skipped, total, archive, filePolicy = null }) {
   ensureVm();
   const id = `rtp-${randomBytes(16).toString('hex')}`;
   const token = randomBytes(32).toString('base64url');
+  const activePolicy = filePolicy ?? loadFilePolicy({ projectRoot: root || process.cwd() });
+  const maskSpec = sandboxDenyMaskSpec(activePolicy, { files });
+  const denyMountArgs = maskSpec.denyMounts.flatMap((dst) => ['--deny-mount', dst]);
   say(`Copying ${files.length} files (${(total / 1048576).toFixed(1)} MiB) from ${root} into a new sandbox`);
   if (skipped.length) say(`Left out (${skipped.length}): ${skipped.slice(0, 8).join(', ')}${skipped.length > 8 ? ', ...' : ''}`);
-  projects(['create', id, '--archive', '-'], { input: archive });
+  projects(['create', id, '--archive', '-', ...denyMountArgs], { input: archive });
   // Recorded before anything else can fail, so destroy can always find it.
   save({ ...registry(), [id]: { name, root, token, created: new Date().toISOString() } });
   projects(['start', id]);
   projects(['enable-claude', id], { input: readFileSync(HOOK) });
+  if (activePolicy.source === 'file' || maskSpec.deniedFiles.length || maskSpec.warnedFiles.length) {
+    projects(['set-guardrails', id], {
+      input: JSON.stringify({
+        restricted: maskSpec.deniedFiles,
+        watched: maskSpec.warnedFiles,
+        file_policy: maskSpec.filePolicy,
+      }),
+    });
+  }
   projects(['set-token', id], { input: token });
   await ensureBridge();
   say(`\nLocal sandbox ${name} (${id}) is running.`);
+  if (activePolicy.source === 'file' || maskSpec.denyMounts.length) {
+    say(`File policy active (${activePolicy.source}${activePolicy.policyPath ? `: ${activePolicy.policyPath}` : ''}); masked ${maskSpec.denyMounts.length} home dir(s), restricted ${maskSpec.deniedFiles.length} file(s).`);
+  }
   say('Claude Code sessions in it go to your local dashboard; commands, files and connections are recorded in the VM.');
   say(`Open it:  raytrace connect ${name}`);
 }

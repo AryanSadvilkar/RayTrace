@@ -47,7 +47,7 @@ Create, derive, inspect, and manage isolated gVisor sandboxes locally (`--local`
 ```sh
 # From the current Git repository (cloud or local)
 raytrace sandbox create [--local] [--name <name>] [--size small|medium|large] \
-  [--env-profile <name>] [--connect [--repo owner/name]] [--yes]
+  [--env-profile <name>] [--files-policy <path>] [--connect [--repo owner/name]] [--yes]
 
 # From a published org Master Sandbox (cloud; works with a repo or --empty)
 raytrace sandbox create --from-master <master> [--empty] [--name <name>] \

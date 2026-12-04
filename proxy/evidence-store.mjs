@@ -821,6 +821,43 @@ export function openEvidenceStore(file, { readOnly = false } = {}) {
           tier: row.confidence ? TIER[row.confidence] : 'unverified', match_basis: row.method === 'marker' ? 'id' : row.method ?? null }));
     },
 
+    /** Kernel-observed file operation targets attributed to these external call ids. */
+    fileTargetsForCalls(externalCallIds, { sessionId = null } = {}) {
+      const list = [...new Set((externalCallIds ?? []).filter((id) => typeof id === 'string' && id))];
+      if (!list.length) return new Map();
+      let sql = `SELECT c.external_call_id AS call_id, t.id, t.target_role, t.supplied_path, t.observed_path,
+          t.base_path, t.resolution_status, sc.syscall_name, sc.outcome
+        FROM agent_tool_calls c
+        JOIN agent_exchanges e ON e.id = c.exchange_id
+        JOIN agent_sessions s ON s.id = e.session_id
+        JOIN runtime_attributions a ON a.tool_call_id = c.id AND a.status = 'accepted'
+        JOIN runtime_events ev ON ev.id = a.event_id
+        JOIN runtime_syscall_calls sc ON sc.process_id = ev.process_id AND sc.sandbox_id = ev.sandbox_id
+        JOIN file_operation_targets t ON t.syscall_call_id = sc.id AND t.sandbox_id = sc.sandbox_id
+        WHERE c.external_call_id IN (${marks(list)})`;
+      const params = [...list];
+      if (sessionId) {
+        sql += ' AND (s.external_session_id = ? OR s.id = ?)';
+        params.push(sessionId, sessionId);
+      }
+      sql += ' ORDER BY sc.id, t.id';
+      const byCall = new Map();
+      for (const row of q(sql).all(...params)) {
+        if (!byCall.has(row.call_id)) byCall.set(row.call_id, []);
+        byCall.get(row.call_id).push({
+          id: row.id,
+          target_role: row.target_role,
+          supplied_path: row.supplied_path ?? null,
+          observed_path: row.observed_path ?? null,
+          base_path: row.base_path ?? null,
+          resolution_status: row.resolution_status,
+          syscall_name: row.syscall_name ?? null,
+          outcome: row.outcome ?? null,
+        });
+      }
+      return byCall;
+    },
+
     // ---- auxiliary features
 
     recordProxyError(row) {

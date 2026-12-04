@@ -18,6 +18,7 @@ export const MARKER = '<!-- raytrace-report -->';
 const DASHBOARD = process.env.RAYTRACE_DASHBOARD_URL || 'https://app.raytracer.si';
 const MAX_COMMANDS = 30;
 const MAX_FILES = 40;
+const MAX_VIOLATIONS = 40;
 const COMMAND_CHARS = 120;
 const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'apply_patch']);
 
@@ -63,23 +64,39 @@ export function summarize(trace) {
   const calls = trace.callVerifications ?? [];
   const commands = calls.filter((c) => c.kind === 'command' && c.proposed).map((c) => ({ text: c.proposed, ...outcome(c) }));
   const files = new Map();
+  const fileViolations = [];
+  const seenViolations = new Set();
   for (const c of calls) {
     for (const change of c.snapshot?.changes ?? []) {
       if (typeof change?.path === 'string') files.set(change.path, { status: change.status ?? null, added: change.added ?? null, removed: change.removed ?? null });
     }
     if (c.kind === 'file' && WRITE_TOOLS.has(c.name) && typeof c.proposed === 'string' && !files.has(c.proposed)) files.set(c.proposed, { status: null });
+    for (const v of c.file_violations ?? []) {
+      if (!v || !v.path) continue;
+      const key = `${v.canonical_path || v.path}\0${v.rule ?? ''}\0${v.action ?? ''}\0${v.operation ?? ''}`;
+      if (seenViolations.has(key)) continue;
+      seenViolations.add(key);
+      fileViolations.push({
+        path: String(v.path),
+        canonical_path: v.canonical_path ? String(v.canonical_path) : String(v.path),
+        rule: String(v.rule ?? 'unknown'),
+        action: v.action === 'deny' ? 'deny' : 'warn',
+        operation: v.operation ? String(v.operation) : 'access',
+      });
+    }
   }
+  fileViolations.sort((a, b) => (a.action === b.action ? 0 : a.action === 'deny' ? -1 : 1));
   let cost = null;
   for (const r of trace.requests ?? []) if (r.cost != null) cost = (cost ?? 0) + r.cost;
-  return { commands, failed: commands.filter((c) => c.failed).length, files: [...files].map(([path, info]) => ({ path, ...info })), cost };
+  return { commands, failed: commands.filter((c) => c.failed).length, files: [...files].map(([path, info]) => ({ path, ...info })), fileViolations, cost };
 }
 
 /** The comment's Markdown, secrets already removed. `link`: {url, expires} or null. */
 export function formatReport(trace, { link = null, linkNote = null } = {}) {
-  const { commands, failed, files, cost } = summarize(trace);
+  const { commands, failed, files, fileViolations, cost } = summarize(trace);
   const lines = [MARKER, '### RayTrace run report', ''];
   lines.push(`**Status:** ${trace.status ?? 'unknown'} · **Model:** ${trace.model ?? 'unknown'} · **Cost:** ${cost != null ? `$${cost.toFixed(4)}` : 'unknown'}`);
-  lines.push(`**Commands:** ${commands.length} · **Failed:** ${failed} · **Files changed:** ${files.length}`);
+  lines.push(`**Commands:** ${commands.length} · **Failed:** ${failed} · **Files changed:** ${files.length}${fileViolations.length ? ` · **File violations:** ${fileViolations.length}` : ''}`);
   lines.push('');
   if (commands.length) {
     lines.push('| Exit | Command |', '| --- | --- |');
@@ -97,6 +114,19 @@ export function formatReport(trace, { link = null, linkNote = null } = {}) {
     }
     if (files.length > MAX_FILES) lines.push(`- …and ${files.length - MAX_FILES} more`);
     lines.push('', '</details>', '');
+  }
+  if (fileViolations.length) {
+    lines.push(`### File access violations (${fileViolations.length})`, '');
+    lines.push('| Action | Path | Operation | Rule |', '| --- | --- | --- | --- |');
+    for (const v of fileViolations.slice(0, MAX_VIOLATIONS)) {
+      const actionLabel = v.action === 'deny' ? '🚫 deny' : '⚠️ warn';
+      const pathText = v.canonical_path && v.canonical_path !== v.path
+        ? `${v.path} → ${v.canonical_path}`
+        : v.path;
+      lines.push(`| ${actionLabel} | ${cell(oneLine(pathText, 200))} | ${cell(oneLine(v.operation, 40))} | ${cell(oneLine(v.rule, 120))} |`);
+    }
+    if (fileViolations.length > MAX_VIOLATIONS) lines.push('', `…and ${fileViolations.length - MAX_VIOLATIONS} more violations.`);
+    lines.push('');
   }
   if (link) {
     const expires = link.expires ? ` (the link expires ${new Date(link.expires * 1000).toISOString().replace('T', ' ').slice(0, 16)} UTC)` : '';

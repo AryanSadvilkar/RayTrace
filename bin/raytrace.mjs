@@ -40,7 +40,7 @@ Models and spend:
 
 Sandboxes (cloud or --local):
   raytrace sandbox create [--local] [--name <name>] [--size small|medium|large]
-      [--env-profile <name>] [--connect [--repo owner/name]] [--yes]
+      [--env-profile <name>] [--files-policy <path>] [--connect [--repo owner/name]] [--yes]
       [--model <id> [--model-policy pinned|catalog] [--max-model-spend 25|none]]
                                             create a sandbox from the current Git repository
                                             (--model: its agents run on RayTrace's models, billed
@@ -280,6 +280,7 @@ if (command === 'sandbox') {
       add: { type: 'string', multiple: true },
       remove: { type: 'string', multiple: true },
       'env-profile': { type: 'string' },
+      'files-policy': { type: 'string' },
       detach: { type: 'boolean' },
       'from-master': { type: 'string' },
       from: { type: 'string' },

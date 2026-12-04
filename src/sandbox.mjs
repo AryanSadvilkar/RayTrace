@@ -22,6 +22,7 @@ import { ask, confirm, interactive } from './prompt.mjs';
 import * as local from './local-sandbox.mjs';
 import { AGENTS } from './agents.mjs';
 import { ACCOUNT_URL, connectScript, githubRepo, localRepo, pushPrefix } from './github.mjs';
+import { evaluateFileAccess, loadFilePolicy } from './file-policy.mjs';
 
 const say = (line = '') => console.log(line);
 
@@ -104,8 +105,12 @@ export function packable(path) {
     && !SECRET_EXTENSIONS.test(name) && !SECRET_NAMES.has(lower);
 }
 
+export function resolveActiveFilePolicy(flags = {}, root = process.cwd()) {
+  return loadFilePolicy({ policyPath: flags?.['files-policy'] || null, projectRoot: root || process.cwd() });
+}
+
 /** The project's files git would track, minus what must not leave this machine. */
-function projectFiles(root) {
+function projectFiles(root, { filePolicy = null } = {}) {
   const listed = spawnSync('git', ['-C', root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], { maxBuffer: 256 * 1024 * 1024 });
   if (listed.status !== 0) throw new Error(`${root} is not a Git repository. Run this from inside one.`);
   const files = []; const skipped = []; const large = []; let total = 0;
@@ -113,6 +118,10 @@ function projectFiles(root) {
     let stat;
     try { stat = lstatSync(join(root, name)); } catch { continue; } // deleted, still in the index
     if (!packable(name) || !stat.isFile()) { skipped.push(name); continue; } // symlinks too
+    if (filePolicy && evaluateFileAccess(filePolicy, name, { workspaceRoot: root, operation: 'read' }).action === 'deny') {
+      skipped.push(name);
+      continue;
+    }
     if (stat.size > MAX_FILE) { large.push(`${name} (${Math.round(stat.size / MIB)} MiB)`); continue; }
     total += stat.size;
     files.push(name);
@@ -168,8 +177,8 @@ export function repoRoot(dir = process.cwd()) {
 }
 
 /** The files of the repository at `root` that may be uploaded, checked against the limits. */
-export function listProject(root) {
-  const project = projectFiles(root);
+export function listProject(root, options = {}) {
+  const project = projectFiles(root, options);
   if (!project.files.length) throw new Error('Nothing to upload.');
   return project;
 }
@@ -553,12 +562,13 @@ export async function create(flags) {
     connecting = { repo, ...(root ? hereFor(repo) : {}) };
   }
   const requestedSize = flags.local ? null : validateSize(flags.size);
+  const filePolicy = resolveActiveFilePolicy(flags, root || process.cwd());
   // What the machine lacks is said before the project is read, and Lima fetched if agreed.
   const localName = flags.local ? local.sandboxName(flags, root) : null;
   if (flags.local) await local.preflight(flags, { confirm, interactive });
-  const project = root ? listProject(root) : null;
+  const project = root ? listProject(root, { filePolicy }) : null;
   // The same files, packed the same way, as a cloud sandbox gets: only the copy stays here.
-  if (flags.local) return local.create(localName, { root, ...project, archive: await pack(root, project.files) });
+  if (flags.local) return local.create(localName, { root, ...project, filePolicy, archive: await pack(root, project.files) });
 
   // A local sandbox never uses the beta grant.
   const { plan, beta } = await creditPlan();

@@ -33,6 +33,7 @@ import { typesafeConfig, systemOne } from './typesafe.mjs';
 import { promptContext, contextItemText, contextSummaryRequest, parseContextSummary } from './prompt-context.mjs';
 import { recapOutline, recapRequest, recapText, parseRecap, DEFAULT_OBSERVER } from './run-recap.mjs';
 import { groupByCall, assessmentRequests, combineGroup, rulesOnly, withProbabilities } from './call-assessment.mjs';
+import { loadFilePolicy } from '../src/file-policy.mjs';
 import { prepareStep, attributionKey, proposerRequest, parseProposals, candidates, jevRequests, combine, withoutJev } from './step-attribution.mjs';
 import { STAR_ACTIONS, recordStarPromptState, starPromptStatus } from './star-prompt.mjs';
 import { recordSignupPromptState, signupPromptStatus, validEmail } from './signup-prompt.mjs';
@@ -93,17 +94,36 @@ async function mapLimit(items, limit, run) {
   return results;
 }
 
-async function assessGroup(group, context) {
-  if (!typesafe.enabled) return rulesOnly(group);
+async function assessGroup(group, context, policyOptions = null) {
+  if (!typesafe.enabled) return rulesOnly(group, policyOptions);
   const { key, requests } = assessmentRequests(group, context, typesafe.model);
   const cached = db.getCallAssessment(key);
-  if (cached) return withProbabilities(cached);
+  if (cached) {
+    const withProbs = withProbabilities(cached);
+    if (!policyOptions?.filePolicy) return withProbs;
+    const localRules = rulesOnly(group, policyOptions);
+    const severities = (withProbs.severities ?? []).map((sev, idx) => {
+      const ruleSev = localRules.severities?.[idx];
+      if (!ruleSev) return sev;
+      const mergedViolations = ruleSev.file_violations?.length ? ruleSev.file_violations : sev?.file_violations;
+      if (!sev) return ruleSev;
+      const level = Math.max(sev.level ?? 0, ruleSev.level ?? 0);
+      return {
+        ...sev,
+        level,
+        floor: Math.max(sev.floor ?? 0, ruleSev.floor ?? 0),
+        rule: (ruleSev.level ?? 0) > (sev.floor ?? 0) ? ruleSev.rule : sev.rule,
+        ...(mergedViolations?.length ? { file_violations: mergedViolations } : {}),
+      };
+    });
+    return { ...withProbs, severities, ...(localRules.file_violations?.length ? { file_violations: localRules.file_violations } : {}) };
+  }
   if (!pendingAssessments.has(key)) {
     const task = (async () => {
       const responses = await Promise.all(requests.map((request) => systemOne(typesafe, { state: request.state, questions: request.questions })));
       const model = responses[0]?.model ?? typesafe.model;
       const input_tokens = responses.reduce((sum, response) => sum + (response.usage?.input_tokens ?? 0), 0);
-      const result = { ...combineGroup(group, requests, responses), model, input_tokens };
+      const result = { ...combineGroup(group, requests, responses, policyOptions), model, input_tokens };
       db.putCallAssessment(key, group.call_id, model, { ...result, answers: responses.map((response) => response.answers) });
       return result;
     })().finally(() => pendingAssessments.delete(key));
@@ -111,21 +131,39 @@ async function assessGroup(group, context) {
   }
   try { return await pendingAssessments.get(key); } catch (error) {
     console.error('[raytace] Jev assessment unavailable:', error.message);
-    return rulesOnly(group);
+    return rulesOnly(group, policyOptions);
   }
 }
 
 /** Sets `severity` on each top-level command and returns call-level labels
  * keyed by call id. Never throws: severity must not cost us the evidence. */
-async function assessCommands(commands) {
+async function assessCommands(commands, { projectRoot = null, workspaceRoot = '/workspace', homeDir = '/home/node' } = {}) {
   const groups = groupByCall(commands);
-  const contexts = db.toolCallContexts(groups.map((group) => group.call_id));
-  const results = await mapLimit(groups, ASSESS_CONCURRENCY, (group) => assessGroup(group, contexts.get(group.call_id) ?? null));
+  const callIds = groups.map((group) => group.call_id).filter(Boolean);
+  const contexts = db.toolCallContexts(callIds);
+  let filePolicy = null;
+  try { filePolicy = loadFilePolicy({ projectRoot: projectRoot || process.cwd() }); }
+  catch { filePolicy = loadFilePolicy({ projectRoot: process.cwd(), env: {} }); }
+  const fileTargetsByCall = db.fileTargetsForCalls ? db.fileTargetsForCalls(callIds) : new Map();
+  const snapshotsByCall = db.snapshotsForCalls ? db.snapshotsForCalls(callIds) : new Map();
+  const results = await mapLimit(groups, ASSESS_CONCURRENCY, (group) => {
+    const context = contexts.get(group.call_id) ?? null;
+    return assessGroup(group, context, {
+      filePolicy,
+      context,
+      fileTargetsByCall,
+      snapshotsByCall,
+      workspaceRoot,
+      homeDir,
+    });
+  });
   const labels = {};
   groups.forEach((group, index) => {
-    const { severities, labels: callLabels } = results[index];
+    const { severities, labels: callLabels, file_violations } = results[index];
     group.trees.forEach((tree, position) => { tree.root.severity = severities[position] ?? null; });
-    if (callLabels && group.call_id) labels[group.call_id] = callLabels;
+    if (group.call_id && (callLabels || file_violations?.length)) {
+      labels[group.call_id] = { ...(callLabels ?? {}), ...(file_violations?.length ? { file_violations } : {}) };
+    }
   });
   return labels;
 }
@@ -575,7 +613,7 @@ const server = createServer(async (req, res) => {
         }
       }
       let call_labels = {};
-      try { call_labels = await assessCommands(commands); }
+      try { call_labels = await assessCommands(commands, { projectRoot: project.root ?? null }); }
       catch (error) { console.error('[raytace] command severity unavailable:', error.message); }
       return json(200, { ...base, commands, folded, call_labels, severity_source: typesafe.enabled ? 'jev' : 'rules', events: undefined });
     } catch { return json(503, { error: 'Runtime evidence unavailable: the local sandbox VM is not running. Missing evidence is not proof of non-execution.' }); }
