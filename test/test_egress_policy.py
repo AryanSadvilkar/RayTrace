@@ -785,5 +785,22 @@ class EnforcementAndAuditIntegrationTests(unittest.TestCase):
         self.assertNotIn('policy', ok_fact)
 
 
+    def test_pr198_review_item6_validation_and_ipv6_rejected(self):
+        # 1. ip: rejects CIDR notation (must use cidr: instead).
+        with self.assertRaisesRegex(ValueError, 'invalid ip'):
+            parse_egress_policy('mode: enforce\ndefault: deny\nrules:\n  - action: allow\n    ip: 1.2.3.0/24\n')
+
+        # 2. IPv6 loopback, ULA, and link-local addresses remain unconditionally protected.
+        policy = parse_egress_policy('mode: enforce\ndefault: allow\n')
+        for v6_private in ('::1', 'fc00::1', 'fe80::1'):
+            decision = policy.evaluate(ip=v6_private, port=443)
+            self.assertFalse(decision.allowed, f'Expected {v6_private} to be blocked')
+            self.assertEqual(decision.action, 'deny')
+
+        # 3. Duplicate keys raise ValueError even if PyYAML is installed.
+        with self.assertRaisesRegex(ValueError, 'duplicate key'):
+            parse_egress_policy('mode: enforce\nmode: audit\n')
+
+
 if __name__ == '__main__':
     unittest.main()

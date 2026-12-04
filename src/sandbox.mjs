@@ -502,7 +502,7 @@ async function createFromParent(parentRef, flags = {}) {
   const isLocalBranch = Boolean(flags.local || local.isLocal(parentRef));
   const scopes = parseInheritScopes({ inherit: flags.inherit, empty: Boolean(flags.empty), local: isLocalBranch });
   const model = modelFields(flags, { branch: true });
-  const egressPolicy = flags.egress ? resolveEgressPolicy({ egressFile: flags.egress }) : null;
+  const egressPolicy = flags.egress !== undefined && flags.egress !== null ? resolveEgressPolicy({ egressFile: flags.egress }) : null;
   if (isLocalBranch && Object.keys(model).length) {
     throw new UsageError('RayTrace models run in cloud sandboxes only: omit --model, --model-policy and --max-model-spend with --local.');
   }
@@ -682,7 +682,7 @@ export async function create(flags) {
   if (box.env_profile_name) {
     say(`Env profile attached: ${box.env_profile_name} (injected at command/shell exec time; values scrubbed from traces).`);
   }
-  if (egressPolicy?.policy) {
+  if (egressPolicy?.policy && box.egress_policy) {
     const p = egressPolicy.policy;
     say(`Egress policy: ${p.mode} mode (default: ${p.default}, ${p.rules.length} rule${p.rules.length === 1 ? '' : 's'}) from ${egressPolicy.source}`);
   }

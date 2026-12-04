@@ -425,8 +425,8 @@ def _validate_rule(raw_rule: Any, index: int) -> PolicyRule:
     ip_spec = None
     cidr_spec = None
     if has_ip:
-        net = _validate_network(raw_rule['ip'], index, 'ip')
-        ip_spec = str(net.network_address) if net.num_addresses == 1 else str(net)
+        net = _validate_ip(raw_rule['ip'], index)
+        ip_spec = str(net.network_address)
     elif has_cidr:
         net = _validate_network(raw_rule['cidr'], index, 'cidr')
         cidr_spec = str(net)
@@ -465,6 +465,19 @@ def _validate_domain(raw_domain: Any, index: int) -> str:
     if any(not _DOMAIN_LABEL_RE.match(label) for label in labels):
         raise ValueError(f"Rule #{index} has invalid domain {raw_domain!r}")
     return normalized
+
+
+def _validate_ip(raw_value: Any, index: int) -> ipaddress.IPv4Network | ipaddress.IPv6Network:
+    if not isinstance(raw_value, str):
+        raise ValueError(f"Rule #{index} 'ip' must be a string, got {type(raw_value).__name__}")
+    text = raw_value.strip()
+    if not text:
+        raise ValueError(f"Rule #{index} 'ip' cannot be empty")
+    try:
+        addr = ipaddress.ip_address(text)
+    except ValueError as err:
+        raise ValueError(f"Rule #{index} has invalid ip {raw_value!r}: {err}") from err
+    return ipaddress.ip_network(f'{addr}/{addr.max_prefixlen}', strict=True)
 
 
 def _validate_network(raw_value: Any, index: int, field: str) -> ipaddress.IPv4Network | ipaddress.IPv6Network:
@@ -531,14 +544,29 @@ def _resolve_eval_host(
     return candidate.strip().rstrip('.').lower()
 
 
+REJECTED_V6_NETWORKS = (
+    ipaddress.ip_network('::/128'),
+    ipaddress.ip_network('::1/128'),
+    ipaddress.ip_network('fc00::/7'),
+    ipaddress.ip_network('fe80::/10'),
+    ipaddress.ip_network('ff00::/8'),
+)
+
+
 def _find_rejected_block(
     addr: ipaddress.IPv4Address | ipaddress.IPv6Address,
-) -> ipaddress.IPv4Network | None:
-    v4_addr = addr if addr.version == 4 else addr.ipv4_mapped
-    if v4_addr is None:
-        return None
+) -> ipaddress.IPv4Network | ipaddress.IPv6Network | None:
+    if addr.version == 6:
+        if addr.ipv4_mapped is not None:
+            addr = addr.ipv4_mapped
+        else:
+            for v6_block in REJECTED_V6_NETWORKS:
+                if addr in v6_block:
+                    return v6_block
+
+            return None
     for block in REJECTED_NETWORKS:
-        if v4_addr in block:
+        if addr in block:
             return block
     return None
 
@@ -568,8 +596,25 @@ def _domain_matches(pattern: str, host: str) -> bool:
 
 def _load_yaml(raw_yaml: str) -> Any:
     if _pyyaml is not None:
+        class _UniqueKeySafeLoader(_pyyaml.SafeLoader):
+            pass
+
+        def _construct_mapping(loader, node, deep=False):
+            mapping = {}
+            for key_node, value_node in node.value:
+                key = loader.construct_object(key_node, deep=deep)
+                if key in mapping:
+                    line = getattr(key_node.start_mark, 'line', 0) + 1
+                    raise ValueError(f'Malformed YAML at line {line}: duplicate key {key!r}')
+                mapping[key] = loader.construct_object(value_node, deep=deep)
+            return mapping
+
+        _UniqueKeySafeLoader.add_constructor(
+            _pyyaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,
+            _construct_mapping,
+        )
         try:
-            return _pyyaml.safe_load(raw_yaml)
+            return _pyyaml.load(raw_yaml, Loader=_UniqueKeySafeLoader)
         except _pyyaml.YAMLError as err:
             raise ValueError(f'Malformed YAML: {err}') from err
     return _parse_yaml_subset(raw_yaml)
