@@ -54,6 +54,10 @@
 .graph-node-ok{border-color:light-dark(#cbe7dd,#235c48)}
 .graph-node-head{display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px}
 .graph-node-num{font-size:10px;letter-spacing:.08em;font-weight:700;color:light-dark(#78806e,#949c8b);text-transform:uppercase}
+.graph-node-badges{display:inline-flex;align-items:center;gap:4px}
+.graph-node-backend,.rt-trip span.rt-summary-backend{font-size:9px;font-weight:600;letter-spacing:.04em;text-transform:none;padding:1px 6px;border-radius:999px;border:1px solid light-dark(#d8dfd0,#363c30);color:light-dark(#545d4a,#b2baa8);background:light-dark(#f2f6ee,#20241c)}
+.graph-node-backend.b-local,.rt-trip span.rt-summary-backend.b-local{color:light-dark(#1d528f,#8fb8e8);border-color:light-dark(#c6d9ef,#2c4460);background:light-dark(#eef4fb,#141f2c)}
+.graph-node-backend.b-rules,.rt-trip span.rt-summary-backend.b-rules{color:light-dark(#7a5c14,#e3c368);border-color:light-dark(#e5d5a7,#554520);background:light-dark(#fbf7eb,#241e12)}
 .graph-node-status{font-size:9px;font-weight:700;padding:1px 6px;border-radius:999px;text-transform:uppercase}
 .graph-node-status.ok{color:light-dark(#29996b,#66d6a8);background:light-dark(#f0f4ed,#10241c);border:1px solid light-dark(#cbe7dd,#235c48)}
 .graph-node-status.fail{color:light-dark(#88111d,#ffb0b8);background:light-dark(#e9eee4,#2a1218);border:1px solid light-dark(#dda5ad,#7a2e3a)}
@@ -287,7 +291,8 @@ button.rt-cell:not(:disabled):hover,.rt-cell:focus-visible{outline:1px solid var
 .rt-trip td{background:light-dark(#fbfdf9,#121410);padding:7px 10px;font-size:11px;color:light-dark(#676f5d,#a4ac9b)}
 .rt-trip td{display:table-cell}
 .rt-trip span{font-weight:700;letter-spacing:.06em;text-transform:uppercase;font-size:10px;color:light-dark(#4a5143,#bdc5b5);margin-right:10px}
-.rt-trip em{font-style:normal;color:light-dark(#2a2e26,#dbe2d3);margin-right:10px}
+.rt-trip em{font-style:normal;color:light-dark(#2a2e26,#dbe2d3);margin-right:8px}
+.rt-trip span.rt-summary-backend{margin-right:10px}
 .rt-trip small{float:right;color:light-dark(#78806e,#949c8b)}
 .rt-expand td{background:light-dark(#fbfdf9,#141512);padding:4px 14px 14px 44px}
 .rt-expand h4{font-size:10px;letter-spacing:.1em;color:light-dark(#78806e,#949c8b);margin:10px 0 5px;text-transform:uppercase}

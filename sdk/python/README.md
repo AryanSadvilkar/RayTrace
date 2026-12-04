@@ -115,4 +115,4 @@ Running sandboxes are paid from prepaid credits in 15-minute blocks, and stop by
 | `recording_plan_required` | Cloud sandboxes need an Individual or Team plan |
 | `no_capacity` | No room right now; retry shortly |
 
-The full HTTP contract is in [`docs/v1-contract.md`](https://github.com/Godcreatebugs/raytrace-cli/blob/main/docs/v1-contract.md).
+The full HTTP contract is in [`docs/v1-contract.md`](https://github.com/RayTrace-Inc/RayTrace/blob/main/docs/v1-contract.md).

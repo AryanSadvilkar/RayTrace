@@ -105,14 +105,7 @@ const SUMMARY_INSTRUCTIONS = [
 ].join(' ');
 
 export function summaryRequest(entry, exchangeId, model, ownResults = []) {
-  const compacted = compactExchange(entry, exchangeId, ownResults);
-  let input = JSON.stringify(compacted);
-  const longest = [compacted.seen_before, ...(compacted.result ?? [])].filter(Boolean).sort((a, b) => b.excerpt.length - a.excerpt.length)[0];
-  if (input.length > MAX_INPUT_CHARS && longest) {
-    const overBy = input.length - MAX_INPUT_CHARS + 20;
-    longest.excerpt = `${longest.excerpt.slice(0, Math.max(0, longest.excerpt.length - overBy))}…`;
-    input = JSON.stringify(compacted);
-  }
+  const input = compactSummaryInput(entry, exchangeId, ownResults);
   return {
     // version 4: v3's instructions were fine but the request itself was
     // broken (reasoning tokens exhausting a 120-token output budget on
@@ -147,5 +140,112 @@ export function parseSummary(response) {
     generated: true,
     reported_cost: typeof response.usage?.cost === 'number' ? response.usage.cost : null,
     usage: response.usage ? { input_tokens: response.usage.input_tokens ?? null, output_tokens: response.usage.output_tokens ?? null } : null,
+  };
+}
+
+/** Build a compact input+cache key for a local OpenAI-compatible chat completion. */
+function compactSummaryInput(entry, exchangeId, ownResults) {
+  const compacted = compactExchange(entry, exchangeId, ownResults);
+  if (JSON.stringify(compacted).length <= MAX_INPUT_CHARS) return JSON.stringify(compacted);
+  if (compacted.decision?.label) compacted.decision.label = String(compacted.decision.label).slice(0, 80);
+  const allResults = compacted.result ?? [];
+  // A large parallel call can contain more metadata than the entire budget.
+  // Bound the number of entries first, and say how many were omitted.
+  if (allResults.length > 32) {
+    compacted.result = allResults.slice(0, 32);
+    compacted.omitted_results = allResults.length - 32;
+  }
+  const items = () => [compacted.seen_before, ...(compacted.result ?? [])].filter(Boolean);
+  for (const item of items()) item.from = String(item.from).slice(0, 30);
+  const originals = items().map((item) => item.excerpt);
+  const applyLimit = (limit) => items().forEach((item, index) => {
+    const text = originals[index];
+    item.excerpt = text.length > limit ? `${text.slice(0, limit)}…` : text;
+  });
+  if (JSON.stringify(compacted).length > MAX_INPUT_CHARS) {
+    let low = 0; let high = Math.max(0, ...originals.map((text) => text.length));
+    while (low < high) {
+      const mid = Math.ceil((low + high) / 2);
+      applyLimit(mid);
+      if (JSON.stringify(compacted).length <= MAX_INPUT_CHARS) low = mid;
+      else high = mid - 1;
+    }
+    applyLimit(low);
+    while (JSON.stringify(compacted).length > MAX_INPUT_CHARS && compacted.result?.length) {
+      compacted.result.pop();
+      compacted.omitted_results = (compacted.omitted_results ?? 0) + 1;
+    }
+  }
+  return JSON.stringify(compacted);
+}
+
+export function localSummaryRequest(entry, exchangeId, model, ownResults = []) {
+  const input = compactSummaryInput(entry, exchangeId, ownResults);
+  return {
+    key: digest({ version: 5, backend: 'local', model, input }),
+    system: SUMMARY_INSTRUCTIONS,
+    user: input,
+    maxTokens: MAX_OUTPUT_TOKENS,
+  };
+}
+
+export function formatLocalSummary(completion, model) {
+  const text = String(completion?.text ?? '').replace(/\s+/g, ' ').trim().slice(0, 300);
+  if (!text) throw new Error('Local summary text was empty.');
+  return {
+    text,
+    generated: true,
+    backend: 'local',
+    model,
+    reported_cost: 0,
+    usage: completion?.usage ?? null,
+  };
+}
+
+const SHELL_TOOLS = /^(bash|shell|shell_command|exec_command|local_shell|container\.exec|unified_exec|run_terminal_cmd|run_command|execute_command)$/i;
+
+/** Deterministic rules-only summary with no model call, built from tool calls,
+ * error lines, exit codes, and touched files (inspired by call-assessment.mjs rulesOnly). */
+export function rulesOnlySummary(entry, exchangeId, ownResults = []) {
+  const compacted = compactExchange(entry, exchangeId, ownResults);
+  const items = compacted.result ?? [];
+  const tools = [...new Set(items.map((item) => item.from).filter(Boolean))];
+  const failedItem = items.find((item) =>
+    SHELL_TOOLS.test(item.from || '')
+    && (ERROR_LINE.test(item.excerpt || '') || /\bexit\s+[1-9]\d*/i.test(item.excerpt || '')));
+  const fileMatch = items
+    .map((item) => (item.excerpt || '').match(/(?:[\w./-]+\.(?:mjs|js|ts|tsx|jsx|py|go|rs|java|json|md|sql|sh|yml|yaml))/))
+    .find(Boolean);
+
+  let text;
+  if (failedItem) {
+    const firstErr = (failedItem.excerpt || '').split('\n').find((line) => ERROR_LINE.test(line)) || 'command returned a non-zero exit';
+    text = `Hit an issue in ${failedItem.from || 'tool'}: ${firstErr.trim()}`;
+  } else if (tools.length) {
+    const toolPart = tools.slice(0, 3).join(', ') + (tools.length > 3 ? ` (+${tools.length - 3} more)` : '');
+    text = fileMatch
+      ? `Used ${toolPart} touching ${fileMatch[0]}.`
+      : `Used ${toolPart} (${items.length} step${items.length === 1 ? '' : 's'}).`;
+  } else if (compacted.decision?.label) {
+    text = `${compacted.decision.label}.`;
+  } else {
+    text = 'Completed model turn.';
+  }
+
+  return {
+    text: text.replace(/\s+/g, ' ').trim().slice(0, 300),
+    generated: false,
+    backend: 'rules',
+    model: 'rules',
+    reported_cost: 0,
+    usage: null,
+  };
+}
+
+export function rulesSummaryRequest(entry, exchangeId, ownResults = []) {
+  const summary = rulesOnlySummary(entry, exchangeId, ownResults);
+  return {
+    key: digest({ version: 5, backend: 'rules', text: summary.text }),
+    summary,
   };
 }

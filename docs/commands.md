@@ -131,7 +131,7 @@ Org-scoped secrets encrypted at rest (AES-256-GCM), injected **at exec time only
 |---|---|
 | `raytrace upload logs [--sandbox <name>] [--dry-run] [--yes]` | Compress and upload a local sandbox's recorded evidence to `https://app.raytracer.si`. |
 | `raytrace upload status` | Show your cloud plan's evidence storage usage. |
-| `raytrace export <trace-id> [--format markdown\|json] [--output <file>]` | Export a recorded trace to Markdown or JSON. |
+| `raytrace export <trace-id> [--format markdown\|json\|html\|otlp] [--output <file>]` | Export a recorded trace to Markdown, JSON,, offline HTML, or [OTLP/JSON](otlp-export.md). |
 | `raytrace share <trace-id> [--fork]` | Create a time-limited cloud share link (`--fork` permits viewers to run isolated Playground replays without your credentials). |
 | `raytrace share --list` | List your active share links. |
 | `raytrace share --revoke <share-id>` | Revoke an active share link. |
@@ -145,6 +145,7 @@ Org-scoped secrets encrypted at rest (AES-256-GCM), injected **at exec time only
 |---|---|
 | `raytrace mcp` | Run the stdio MCP server for Claude Code, Cursor, VS Code, or Codex (`npx -y @raytrace-cli/cli@latest mcp`). |
 | `raytrace codex [args...]` | Launch Codex routed through your local RayTrace proxy. |
-| `raytrace key` | Show configured optional dashboard AI keys (`openrouter`, `typesafe`). |
+| `raytrace key` | Show configured optional dashboard AI keys (`openrouter`, `typesafe`, `local`). |
 | `raytrace key openrouter [--remove]` | Set or remove your OpenRouter key (summaries, recaps, Chain of thought proposals). |
 | `raytrace key typesafe [--remove]` | Set or remove your TypeSafe (Jev) key (Chain of thought probability ranking and command severity). |
+| `raytrace key local --url <url> --model <model> [--api-key <key>] [--remove]` | Set or remove a local OpenAI-compatible server for step summaries. |

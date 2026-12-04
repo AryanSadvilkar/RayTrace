@@ -25,6 +25,10 @@ for (const args of [
   ['setup', '--purge'], ['uninstall', '--no-start'], ['status', 'extra'],
   ['auth', 'login', 'extra', '--x'], ['auth', 'status', 'extra'],
   ['auth', 'logout', '--yes'], ['key', '--remove'], ['key', 'openrouter', 'extra'],
+  ['key', '--url', 'http://127.0.0.1:11434/v1'],
+  ['key', '--model', 'qwen2.5:7b'],
+  ['key', 'openrouter', '--url', 'http://127.0.0.1:11434/v1'],
+  ['key', 'typesafe', '--model', 'qwen2.5:7b'],
   ['share', 'abc123', '--list'], ['share', '--list', '--revoke', 'abc123'],
   ['share', 'list', 'extra'], ['share', 'list', '--sandbox', 'local'],
   ['share', 'revoke', 'abc123', 'extra'], ['share', 'abc123', '--revoke', 'other'],
@@ -38,12 +42,12 @@ for (const args of [
       || result.stderr.includes(`Usage: raytrace ${args[0]}\n`), result.stderr);
     assert.doesNotMatch(result.stderr, /On this machine:/);
     if (args.join(' ') === 'key --remove') {
-      assert.match(result.stderr, /Usage: raytrace key <openrouter\|typesafe> --remove/);
+      assert.match(result.stderr, /Usage: raytrace key <openrouter\|typesafe\|local>/);
     }
   });
 }
 
-for (const args of [['status'], ['auth', 'status'], ['key'], ['key', 'openrouter', '--remove']]) {
+for (const args of [['status'], ['auth', 'status'], ['key'], ['key', 'openrouter', '--remove'], ['key', 'local', '--remove']]) {
   test(`valid local arguments: ${args.join(' ')}`, t => {
     const result = run(t, args);
     assert.equal(result.status, 0, result.stdout + result.stderr);
@@ -59,3 +63,14 @@ for (const args of [['share', '--list'], ['share', 'list'], ['share', '--revoke'
     assert.doesNotMatch(result.stderr, /Usage:/);
   });
 }
+
+test('key local refuses URLs the proxy would refuse, and keeps query values as typed', t => {
+  for (const url of ['http://user:secret@127.0.0.1:11434/v1', 'http://127.0.0.1:11434/v1#frag']) {
+    const result = run(t, ['key', 'local', '--url', url, '--model', 'qwen2.5:7b']);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stderr, /credentials or a fragment; use --api-key/);
+  }
+  const saved = run(t, ['key', 'local', '--url', 'http://127.0.0.1:11434/v1/?path=/', '--model', 'qwen2.5:7b']);
+  assert.equal(saved.status, 0, saved.stdout + saved.stderr);
+  assert.match(saved.stdout, /@ http:\/\/127\.0\.0\.1:11434\/v1\?path=\/\)/);
+});

@@ -28,5 +28,5 @@ A pull request that changes only the SDKs does not release the CLI. To publish a
 
 ### One-time registry setup
 
-- **PyPI:** on pypi.org, *Your account → Publishing → Add a new pending publisher*: project `raytrace-sdk`, owner `Godcreatebugs`, repository `raytrace-cli`, workflow `sdk-publish.yml`, environment `pypi`. The first release creates the project.
-- **npm:** on npmjs.com, *@raytrace-cli/sdk → Settings → Trusted publisher*: GitHub Actions, `Godcreatebugs/raytrace-cli`, workflow `sdk-publish.yml`, environment `npm`, allowed action publish.
+- **PyPI:** on pypi.org, *Your account → Publishing → Add a new pending publisher*: project `raytrace-sdk`, owner `RayTrace-Inc`, repository `RayTrace`, workflow `sdk-publish.yml`, environment `pypi`. The first release creates the project.
+- **npm:** on npmjs.com, *@raytrace-cli/sdk → Settings → Trusted publisher*: GitHub Actions, `RayTrace-Inc/RayTrace`, workflow `sdk-publish.yml`, environment `npm`, allowed action publish.

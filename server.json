@@ -1,10 +1,10 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
-  "name": "io.github.Godcreatebugs/raytrace",
+  "name": "io.github.RayTrace-Inc/raytrace",
   "title": "RayTrace",
   "description": "Local gVisor sandbox for coding agents that records what they actually ran.",
   "repository": {
-    "url": "https://github.com/Godcreatebugs/raytrace-cli",
+    "url": "https://github.com/RayTrace-Inc/RayTrace",
     "source": "github",
     "id": "1407790196"
   },

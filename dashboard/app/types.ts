@@ -7,7 +7,7 @@ import { type RequestMetric } from './request-metrics';
 export type Origin = { trace_id: string; exchange_id: string; name: string };
 
 export type EventKind = 'model' | 'search' | 'read' | 'edit' | 'test';
-export type TraceEvent = { kind: EventKind; title: string; detail: string; time: string; raw: string; exchange_id?: string; output_index?: number };
+export type TraceEvent = { kind: EventKind; title: string; detail: string; time: string; raw: string; exchange_id?: string; output_index?: number; fileClaims?: { path: string; observedSnapshots: number }[] };
 
 /** What kind of step a tool call was; 'unsure' is shown as "Not sure". */
 export type CallCategory = 'read' | 'search' | 'write' | 'edit' | 'delete' | 'run' | 'test' | 'build' | 'git' | 'web' | 'plan' | 'delegate' | 'unsure';
@@ -116,7 +116,12 @@ export type Descendant = {
   ended_at: string | null;
 };
 
-export type SummaryState = { status: 'loading' } | { status: 'ready'; text: string } | { status: 'error' };
+export type SummaryBackend = 'local' | 'openrouter' | 'rules';
+export type SummaryState =
+  | { status: 'loading' }
+  | { status: 'ready'; text: string; backend?: SummaryBackend; model?: string }
+  | { status: 'skipped' }
+  | { status: 'error' };
 
 /** One possible cause of a tool call (proxy/step-attribution.mjs). `key` is
  * the evidence id it rests on, or 'habit' / 'explore'. */

@@ -24,7 +24,7 @@ concurrency:
 
 jobs:
   prepare-release:
-    if: github.repository == 'Godcreatebugs/raytrace-cli' && github.event_name == 'pull_request_target' && github.event.pull_request.merged
+    if: github.repository == 'RayTrace-Inc/RayTrace' && github.event_name == 'pull_request_target' && github.event.pull_request.merged
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -94,7 +94,7 @@ jobs:
     needs: prepare-release
     # sdk-v* releases belong to sdk-publish.yml; the jobs after this one need it
     # to succeed, so skipping it here skips the whole CLI release.
-    if: always() && !cancelled() && github.repository == 'Godcreatebugs/raytrace-cli' && !startsWith(github.event.release.tag_name || inputs.tag, 'sdk-v') && (github.event_name == 'workflow_dispatch' || (github.event_name == 'release' && !github.event.release.prerelease))
+    if: always() && !cancelled() && github.repository == 'RayTrace-Inc/RayTrace' && !startsWith(github.event.release.tag_name || inputs.tag, 'sdk-v') && (github.event_name == 'workflow_dispatch' || (github.event_name == 'release' && !github.event.release.prerelease))
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment:
@@ -139,7 +139,7 @@ jobs:
             throw new Error(`Registry check failed: HTTP ${response.status}`);
           }
           const exists = response.status === 200;
-          if (!exists && repository?.url !== 'git+https://github.com/Godcreatebugs/raytrace-cli.git') {
+          if (!exists && repository?.url !== 'git+https://github.com/RayTrace-Inc/RayTrace.git') {
             throw new Error('The release must include repository.url for npm provenance.');
           }
           appendFileSync(process.env.GITHUB_OUTPUT, `exists=${exists}\n`);
@@ -177,7 +177,7 @@ jobs:
   wheels:
     name: Build PyPI wheels
     needs: [prepare-release, publish]
-    if: always() && !cancelled() && github.repository == 'Godcreatebugs/raytrace-cli' && needs.publish.result == 'success'
+    if: always() && !cancelled() && github.repository == 'RayTrace-Inc/RayTrace' && needs.publish.result == 'success'
     # Not used here, but GitHub refuses to start the run unless the caller
     # grants what every job in pip.yml asks for, its skipped publish included.
     permissions:
@@ -197,7 +197,7 @@ jobs:
   pypi:
     name: Publish to PyPI
     needs: wheels
-    if: always() && !cancelled() && github.repository == 'Godcreatebugs/raytrace-cli' && needs.wheels.result == 'success'
+    if: always() && !cancelled() && github.repository == 'RayTrace-Inc/RayTrace' && needs.wheels.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment:
@@ -258,7 +258,7 @@ jobs:
   publish-registry:
     name: Publish to MCP Registry
     needs: [publish, pypi]
-    if: always() && !cancelled() && github.repository == 'Godcreatebugs/raytrace-cli' && needs.publish.result == 'success' && needs.pypi.result == 'success'
+    if: always() && !cancelled() && github.repository == 'RayTrace-Inc/RayTrace' && needs.publish.result == 'success' && needs.pypi.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -293,10 +293,10 @@ jobs:
         working-directory: release
         run: |
           version="$(node --input-type=module -e 'import {readFileSync} from "node:fs"; process.stdout.write(JSON.parse(readFileSync("server.json","utf8")).version)')"
-          code="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' "https://registry.modelcontextprotocol.io/v0.1/servers/io.github.Godcreatebugs%2Fraytrace/versions/${version}")"
+          code="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' "https://registry.modelcontextprotocol.io/v0.1/servers/io.github.RayTrace-Inc%2Fraytrace/versions/${version}")"
           if [ "$code" = "200" ]; then
             echo "already=true" >> "$GITHUB_OUTPUT"
-            echo "io.github.Godcreatebugs/raytrace ${version} is already in the MCP Registry." >> "$GITHUB_STEP_SUMMARY"
+            echo "io.github.RayTrace-Inc/raytrace ${version} is already in the MCP Registry." >> "$GITHUB_STEP_SUMMARY"
           else
             echo "already=false" >> "$GITHUB_OUTPUT"
           fi

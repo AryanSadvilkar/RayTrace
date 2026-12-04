@@ -360,6 +360,29 @@ You can pick different models in `~/.raytrace/config.env`:
 proposals), `RAYTACE_SUMMARY_MODEL` (summaries), or `RAYTACE_TYPESAFE_MODEL`
 (Jev). Then `raytrace stop && raytrace start`.
 
+### Local step summaries (Ollama / LM Studio / llama.cpp / vLLM)
+
+You can generate Tool calls step summaries locally without an OpenRouter key
+(and without changing your agent's native Claude Code / Codex provider routing)
+using any local OpenAI-compatible `/chat/completions` server:
+
+```sh
+raytrace key local --url http://127.0.0.1:11434/v1 --model qwen2.5:7b
+```
+
+Optional `--api-key <key>` is supported if your local server checks a bearer
+token; `raytrace key local --remove` clears it. If the local server is stopped
+or unreachable when you open Tool calls, RayTrace skips summaries and continues
+recording without failing traces.
+
+Recommended local models and expected laptop speeds (Apple Silicon / modern
+laptops):
+- **`qwen2.5:3b`** or **`llama3.2:3b`**: ~40–80 tokens/sec (~150–300 ms per step summary)
+- **`qwen2.5:7b`**: ~20–45 tokens/sec (~300–600 ms per step summary)
+
+For zero-model deterministic fallback summaries, set
+`RAYTACE_SUMMARY_RULES_ONLY=1` in `~/.raytrace/config.env`.
+
 Other known limits:
 
 - **Windows** is experimental; RayTrace doesn't download Lima there.

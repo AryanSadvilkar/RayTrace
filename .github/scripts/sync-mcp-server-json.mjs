@@ -1,7 +1,7 @@
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
-export const SERVER_NAME = 'io.github.Godcreatebugs/raytrace';
+export const SERVER_NAME = 'io.github.RayTrace-Inc/raytrace';
 
 const STABLE = /^\d+\.\d+\.\d+$/;
 
@@ -34,8 +34,8 @@ export function syncServerJson(server, pkg) {
   if (typeof server.description !== 'string' || server.description.length < 1 || server.description.length > 100) {
     throw new Error('server.json description must be 1-100 characters.');
   }
-  if (server.repository?.url !== 'https://github.com/Godcreatebugs/raytrace-cli' || server.repository?.source !== 'github') {
-    throw new Error('server.json repository must point at https://github.com/Godcreatebugs/raytrace-cli.');
+  if (server.repository?.url !== 'https://github.com/RayTrace-Inc/RayTrace' || server.repository?.source !== 'github') {
+    throw new Error('server.json repository must point at https://github.com/RayTrace-Inc/RayTrace.');
   }
   if (!STABLE.test(pkg.version)) throw new Error(`Expected a stable version, got ${pkg.version}.`);
   const packages = server.packages ?? [];

@@ -19,8 +19,8 @@ classifiers = [
 
 [project.urls]
 Homepage = "https://raytracer.si"
-Source = "https://github.com/Godcreatebugs/raytrace-cli/tree/main/sdk/python"
-Issues = "https://github.com/Godcreatebugs/raytrace-cli/issues"
+Source = "https://github.com/RayTrace-Inc/RayTrace/tree/main/sdk/python"
+Issues = "https://github.com/RayTrace-Inc/RayTrace/issues"
 
 [tool.setuptools.packages.find]
 include = ["raytrace_sdk*"]

@@ -7,10 +7,10 @@
   "homepage": "https://raytracer.si",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Godcreatebugs/raytrace-cli.git",
+    "url": "git+https://github.com/RayTrace-Inc/RayTrace.git",
     "directory": "sdk/ts"
   },
-  "bugs": "https://github.com/Godcreatebugs/raytrace-cli/issues",
+  "bugs": "https://github.com/RayTrace-Inc/RayTrace/issues",
   "keywords": ["raytrace", "sandbox", "coding-agents", "sdk"],
   "engines": {
     "node": ">=20.0.0"

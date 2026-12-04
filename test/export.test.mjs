@@ -110,6 +110,37 @@ test('formats trace in JSON with expected structure and export metadata', async 
   assert.ok(Array.isArray(data.trace.requests));
 });
 
+test('exports a recorded exchange as OTLP through the command', async () => {
+  const writer = openEvidenceStore(dbFile);
+  const turnId = writer.db.prepare('SELECT turn_id FROM agent_exchanges WHERE id = ?').get('turn_md_1').turn_id;
+  writer.recordSnapshot({ sessionId: turnId, snapshot: { taken_on: 'tool', call_id: 'call_1', commit: 'abc', changed: true,
+    taken_at: new Date().toISOString(), changes: [{ path: 'src/example.js', status: 'M', added: 2, removed: 1 }] } });
+  writer.close();
+  const outFile = join(tempDir, 'trace-otlp.json');
+  await exportCommand(turnId, { format: 'otlp', output: outFile });
+  const spans = JSON.parse(readFileSync(outFile, 'utf8')).resourceSpans[0].scopeSpans[0].spans;
+  const request = spans.find((s) => s.name === 'chat claude-3-5-sonnet');
+  const tool = spans.find((s) => s.name === 'execute_tool bash');
+  assert.ok(request);
+  assert.ok(tool);
+  assert.equal(tool.parentSpanId, request.spanId);
+  assert.ok(tool.events.some((event) => event.name === 'runtime.file.change' && event.attributes.some((attribute) => attribute.key === 'file.path' && attribute.value.stringValue === 'src/example.js')));
+});
+
+test('exports token counts saved by the proxy metrics collector', async () => {
+  const writer = openEvidenceStore(dbFile);
+  const record = createTestRecord('turn_metrics', 'sess_metrics');
+  record.metrics = { input: 15, output: 30, cost: 0, durationMs: 200 };
+  writer.recordExchange(record);
+  const turnId = writer.db.prepare('SELECT turn_id FROM agent_exchanges WHERE id = ?').get(record.span_id).turn_id;
+  writer.close();
+  const json = JSON.parse(await exportCommand(turnId, { format: 'json' }));
+  assert.equal(json.trace.requests[0].input_tokens, 15);
+  assert.equal(json.trace.requests[0].output_tokens, 30);
+  const markdown = await exportCommand(turnId, { format: 'markdown' });
+  assert.match(markdown, /15 input · 30 output/);
+});
+
 test('exportCommand writes output file with mode 0o600 and refuses to overwrite', async () => {
   const writer = openEvidenceStore(dbFile);
   const turnId = writer.db.prepare('SELECT turn_id FROM agent_exchanges WHERE id = ?').get('turn_md_1').turn_id;

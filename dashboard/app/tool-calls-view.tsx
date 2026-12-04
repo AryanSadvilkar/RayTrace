@@ -7,7 +7,7 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api';
 import { ArrowRight, Brain, ChevronRight, GitFork, Info, Layers, Workflow } from 'lucide-react';
-import { type CallVerification, type SummaryState, type Trace, type WorkspaceSnapshot } from './types';
+import { type CallVerification, type SummaryBackend, type SummaryState, type Trace, type WorkspaceSnapshot } from './types';
 import { callArgs, groupSteps, groupSummary, type StepGroup } from './step-groups';
 import { CATEGORY_LABEL, READING_A_TRACE, sandboxLabel, type SandboxLabel } from './call-labels';
 import { money, duration, count as tokenCount } from './request-metrics';
@@ -21,6 +21,8 @@ import { LevelBadge } from './initial-scan-view';
 import { EMPTY_TREE, SnapshotDiff } from './snapshot-diff';
 
 
+const BACKEND_LABEL: Record<SummaryBackend, string> = { local: 'local', openrouter: 'OpenRouter', rules: 'rules' };
+
 /** Per-request one-line summaries, cache first. Only runs while this view is
  * open, so browsing prompts never spends on summaries. */
 function useSummaries(trace: Trace) {
@@ -30,9 +32,17 @@ function useSummaries(trace: Trace) {
     setSummaries((prev) => ({ ...prev, [id]: { status: 'loading' } }));
     try {
       const cached = await api().fetch(`/raytace/summaries/${id}`);
-      const data = cached.ok ? await cached.json() as { summary: { text: string } | null } : null;
+      const data = cached.ok
+        ? await cached.json() as { summary: { text: string; backend?: SummaryBackend; model?: string } | null }
+        : null;
       if (cancelled.current) return;
-      if (data?.summary?.text) { setSummaries((prev) => ({ ...prev, [id]: { status: 'ready', text: data.summary!.text } })); return; }
+      if (data?.summary?.text) {
+        setSummaries((prev) => ({
+          ...prev,
+          [id]: { status: 'ready', text: data.summary!.text, backend: data.summary!.backend, model: data.summary!.model },
+        }));
+        return;
+      }
     } catch { /* fall through to generate */ }
     for (let attempt = 0, failures = 0; !cancelled.current && attempt < 8 && failures < 3; attempt += 1) {
       try {
@@ -41,9 +51,13 @@ function useSummaries(trace: Trace) {
           body: JSON.stringify({ exchange_id: id }),
         });
         if (response.status === 409) { await new Promise((resolve) => setTimeout(resolve, 400)); continue; }
-        const data = await response.json() as { text?: string };
+        const data = await response.json() as { text?: string; skipped?: boolean; backend?: SummaryBackend; model?: string };
         if (cancelled.current) return;
-        if (response.ok && data.text) { setSummaries((prev) => ({ ...prev, [id]: { status: 'ready', text: data.text! } })); return; }
+        if (response.ok && data.skipped) { setSummaries((prev) => ({ ...prev, [id]: { status: 'skipped' } })); return; }
+        if (response.ok && data.text) {
+          setSummaries((prev) => ({ ...prev, [id]: { status: 'ready', text: data.text!, backend: data.backend, model: data.model } }));
+          return;
+        }
       } catch { if (cancelled.current) return; }
       failures += 1; await new Promise((resolve) => setTimeout(resolve, 600 * failures));
     }
@@ -251,7 +265,18 @@ export function ToolCallsView({ trace, traces, focusCall, onOpenSandbox, onOpenC
             return <Fragment key={block.exchangeId}>
               <tr className="rt-trip"><td colSpan={6}>
                 <span>Round trip {block.number}</span>
-                {summary?.status === 'ready' && <em>{summary.text}</em>}
+                {summary?.status === 'ready' && <>
+                  <em>{summary.text}</em>
+                  {summary.backend && (
+                    <span
+                      className={`rt-summary-backend b-${summary.backend}`}
+                      title={summary.model ? `Summarized via ${summary.backend} (${summary.model})` : `Summarized via ${summary.backend}`}
+                    >
+                      {BACKEND_LABEL[summary.backend]}
+                    </span>
+                  )}
+                </>}
+                {block.items.flatMap(({ event }) => event.fileClaims ?? []).map((claim) => <span key={claim.path} title={`Compared with ${claim.observedSnapshots} recorded snapshot(s); missing evidence does not prove no edit occurred.`}> · Claimed edit to <code>{claim.path}</code>, but no recorded change found</span>)}
                 <small>{metric ? `${money(metric.cost, metric.costEstimated)} · ${duration(metric.durationMs)}` : ''}{failed ? ' · failed' : ''}{answered && !own.length ? ' · answered' : ''}</small>
               </td></tr>
               {own.map((call) => {

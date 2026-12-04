@@ -1,12 +1,12 @@
 {
   "name": "@raytrace-cli/cli",
   "version": "0.13.1",
-  "mcpName": "io.github.Godcreatebugs/raytrace",
+  "mcpName": "io.github.RayTrace-Inc/raytrace",
   "description": "See what your coding agent did: traces, tool calls, cost and step-by-step evidence for Claude Code and Codex.",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Godcreatebugs/raytrace-cli.git"
+    "url": "git+https://github.com/RayTrace-Inc/RayTrace.git"
   },
   "type": "module",
   "bin": {

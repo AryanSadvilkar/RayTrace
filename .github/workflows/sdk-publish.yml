@@ -5,9 +5,9 @@
 # or release:skip label, the same labels the CLI uses. A GitHub release
 # published by hand with an sdk-v tag, or a dispatch with one, publishes too.
 # Both registries use trusted publishing, so no token is stored anywhere:
-#   npm:  package @raytrace-cli/sdk -> trusted publisher Godcreatebugs/raytrace-cli,
+#   npm:  package @raytrace-cli/sdk -> trusted publisher RayTrace-Inc/RayTrace,
 #         workflow sdk-publish.yml, environment npm
-#   PyPI: project raytrace-sdk -> trusted publisher Godcreatebugs/raytrace-cli,
+#   PyPI: project raytrace-sdk -> trusted publisher RayTrace-Inc/RayTrace,
 #         workflow sdk-publish.yml, environment pypi
 # Pull requests that touch sdk/ run the tests before they merge.
 name: Publish SDKs
@@ -39,7 +39,7 @@ concurrency:
 
 jobs:
   prepare-release:
-    if: github.repository == 'Godcreatebugs/raytrace-cli' && github.event_name == 'pull_request_target' && github.event.pull_request.merged
+    if: github.repository == 'RayTrace-Inc/RayTrace' && github.event_name == 'pull_request_target' && github.event.pull_request.merged
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -136,7 +136,7 @@ jobs:
   npm:
     name: Publish to npm
     needs: test
-    if: github.repository == 'Godcreatebugs/raytrace-cli' && github.event_name != 'pull_request' && !github.event.release.prerelease
+    if: github.repository == 'RayTrace-Inc/RayTrace' && github.event_name != 'pull_request' && !github.event.release.prerelease
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment:
@@ -187,7 +187,7 @@ jobs:
   pypi:
     name: Publish to PyPI
     needs: test
-    if: github.repository == 'Godcreatebugs/raytrace-cli' && github.event_name != 'pull_request' && !github.event.release.prerelease
+    if: github.repository == 'RayTrace-Inc/RayTrace' && github.event_name != 'pull_request' && !github.event.release.prerelease
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment:

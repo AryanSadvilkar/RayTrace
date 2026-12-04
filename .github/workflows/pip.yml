@@ -90,7 +90,7 @@ jobs:
   publish:
     name: Publish to PyPI
     needs: install
-    if: github.repository == 'Godcreatebugs/raytrace-cli' && github.event_name != 'pull_request' && contains(github.workflow_ref, '/.github/workflows/pip.yml@') && (inputs.tag || startsWith(github.ref, 'refs/tags/v'))
+    if: github.repository == 'RayTrace-Inc/RayTrace' && github.event_name != 'pull_request' && contains(github.workflow_ref, '/.github/workflows/pip.yml@') && (inputs.tag || startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment:

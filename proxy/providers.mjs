@@ -63,3 +63,82 @@ export function routeRequest(config, req, body) {
   }
   return { provider, payload, body, headers, url: `${config.upstreams[provider]}${req.url}` };
 }
+
+/**
+ * Validates a local summary server's base URL and returns it normalized:
+ * http(s) only, no credentials or fragment, and trailing slashes trimmed from
+ * the path only, so query values are kept exactly as typed. Shared by the
+ * proxy (RAYTACE_LOCAL_URL) and `raytrace key local`, so the CLI can never
+ * save a URL the proxy would refuse at startup.
+ */
+export function normalizeLocalUrl(rawUrl, { name = 'RAYTACE_LOCAL_URL', keyHint = 'RAYTACE_LOCAL_API_KEY' } = {}) {
+  let parsed;
+  try { parsed = new URL(rawUrl); } catch { throw new Error(`${name} must be a valid http:// or https:// URL.`); }
+  if (!['http:', 'https:'].includes(parsed.protocol)) {
+    throw new Error(`${name} must use http:// or https://.`);
+  }
+  if (parsed.username || parsed.password || parsed.hash) {
+    throw new Error(`${name} must not contain credentials or a fragment; use ${keyHint} for authentication.`);
+  }
+  return `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}${parsed.search}`;
+}
+
+/** Local OpenAI-compatible summary server configuration (Ollama, LM Studio, llama.cpp, vLLM). */
+export function localProviderConfig(env = process.env) {
+  const rawUrl = env.RAYTACE_LOCAL_URL?.trim();
+  const model = env.RAYTACE_LOCAL_MODEL?.trim();
+  if (!rawUrl && !model) return null;
+  if (!rawUrl) throw new Error('Set RAYTACE_LOCAL_URL alongside RAYTACE_LOCAL_MODEL.');
+  if (!model) throw new Error('Set RAYTACE_LOCAL_MODEL alongside RAYTACE_LOCAL_URL.');
+  const url = normalizeLocalUrl(rawUrl);
+  const apiKey = env.RAYTACE_LOCAL_API_KEY?.trim() || null;
+  return { backend: 'local', url, model, apiKey };
+}
+
+/** Call a local OpenAI-compatible `/chat/completions` endpoint for step summaries. */
+export async function requestLocalChatCompletion(
+  localConfig,
+  { system, user, maxTokens = 160, timeoutMs = 15_000, fetchImpl = fetch } = {},
+) {
+  if (!localConfig?.url || !localConfig?.model) {
+    throw new Error('Local model provider is not configured.');
+  }
+  const headers = { 'content-type': 'application/json' };
+  if (localConfig.apiKey) headers.authorization = `Bearer ${localConfig.apiKey}`;
+  const messages = [];
+  if (system) messages.push({ role: 'system', content: system });
+  messages.push({ role: 'user', content: user });
+
+  const endpoint = new URL(localConfig.url);
+  endpoint.pathname = `${endpoint.pathname.replace(/\/+$/, '')}/chat/completions`;
+  const response = await fetchImpl(endpoint.toString(), {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      model: localConfig.model,
+      messages,
+      max_tokens: maxTokens,
+      temperature: 0.2,
+      stream: false,
+    }),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!response.ok) {
+    const detail = await response.text().catch(() => '');
+    throw new Error(`Local model server returned HTTP ${response.status}${detail ? `: ${detail.slice(0, 160)}` : ''}`);
+  }
+  const data = await response.json();
+  const content = data?.choices?.[0]?.message?.content;
+  if (typeof content !== 'string' || !content.trim()) {
+    throw new Error('Local model server returned no message content.');
+  }
+  // Strip <think>...</think> blocks if a local reasoning model emits them.
+  const cleaned = content.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  if (!cleaned) throw new Error('Local model server returned only reasoning tokens with no summary text.');
+  return {
+    text: cleaned,
+    usage: data?.usage
+      ? { input_tokens: data.usage.prompt_tokens ?? null, output_tokens: data.usage.completion_tokens ?? null }
+      : null,
+  };
+}

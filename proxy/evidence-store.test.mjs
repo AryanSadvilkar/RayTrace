@@ -52,6 +52,14 @@ test('a fresh store is a current-version evidence database', () => withStore((st
   assert.equal(one(store, "SELECT count(*) n FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'").n, 35);
 }));
 
+test('looking up a turn by one of its exchange IDs returns the complete turn', () => withStore((store) => {
+  captureDemo(store);
+  const turnId = one(store, "SELECT turn_id FROM agent_exchanges WHERE id = 'e1'").turn_id;
+  assert.deepEqual(store.turnExchanges(turnId).map((row) => row.span_id), ['e1', 'e2']);
+  assert.deepEqual(store.turnExchanges('e2').map((row) => row.span_id), ['e1', 'e2']);
+  assert.deepEqual(store.turnExchanges('missing'), []);
+}));
+
 test('tool call contexts and Jev assessments round-trip through the store', () => withStore((store) => {
   captureDemo(store);
   const contexts = store.toolCallContexts(['call_1', 'missing', null]);

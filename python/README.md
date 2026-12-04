@@ -1,6 +1,6 @@
 # RayTrace
 
-<!-- mcp-name: io.github.Godcreatebugs/raytrace -->
+<!-- mcp-name: io.github.RayTrace-Inc/raytrace -->
 
 See what your coding agent did: traces, tool calls, cost and step-by-step evidence for Claude Code and Codex, and sandboxes (cloud or local) to run them in.
 
@@ -84,4 +84,4 @@ claude mcp remove raytrace -s user           # if you added the MCP server to Cl
 
 Wheels are built for macOS 13.5+ (Apple Silicon and Intel), Linux with glibc 2.28+ (x86-64 and ARM64) and Windows (x64 and ARM64).
 
-Full documentation: https://github.com/Godcreatebugs/raytrace-cli
+Full documentation: https://github.com/RayTrace-Inc/RayTrace

@@ -183,6 +183,16 @@ raytrace key              # which keys are set
   (`RAYTACE_TYPESAFE_MODEL`). See [Limitations](../README.md#limitations) in
   the README.
 - `raytrace key openrouter --remove` removes a key.
+- **Local step summaries (no OpenRouter key):** point Tool calls step
+  summaries at any local OpenAI-compatible server (Ollama, LM Studio,
+  llama.cpp, vLLM) while keeping native agent traffic untouched:
+  ```sh
+  raytrace key local --url http://127.0.0.1:11434/v1 --model qwen2.5:7b
+  ```
+  Recommended models on a laptop: `qwen2.5:3b` or `llama3.2:3b` (~40–80
+  tokens/sec, ~150–300 ms per step summary) or `qwen2.5:7b` (~20–45 tokens/sec,
+  ~300–600 ms per step summary). If the local server is stopped, summaries are
+  skipped cleanly without failing traces. Remove with `raytrace key local --remove`.
 
 ## Report a run on a pull request
 

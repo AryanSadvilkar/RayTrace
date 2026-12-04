@@ -6,7 +6,8 @@ import { install, paths } from './paths.mjs';
 import { portOf, proxyEnv, readConfig, writeConfig } from './config.mjs';
 import { checkRunningPid, dashboardLink, healthy, portInUse, PROXY_API, proxyApi, runningPid, start, status, stop } from './proxy-process.mjs';
 import { HOOK_COMMAND, hookState, setHook } from './claude-code.mjs';
-import { askSecret, confirm, interactive } from './prompt.mjs';
+import { ask, askSecret, confirm, interactive } from './prompt.mjs';
+import { normalizeLocalUrl } from '../proxy/providers.mjs';
 
 const say = (line = '') => console.log(line);
 const CLOUD_URL = 'https://app.raytracer.si';
@@ -120,20 +121,77 @@ const KEYS = {
 };
 const masked = (value) => (value ? `set (…${value.slice(-4)})` : 'not set');
 
+function localSummaryStatus(config) {
+  if (!config.RAYTACE_LOCAL_URL || !config.RAYTACE_LOCAL_MODEL) return 'not set';
+  return `set (${config.RAYTACE_LOCAL_MODEL} @ ${config.RAYTACE_LOCAL_URL})`;
+}
+
+function validateLocalUrl(rawUrl) {
+  const value = String(rawUrl ?? '').trim();
+  if (!value) throw new Error('Local server URL is required (--url http://127.0.0.1:11434/v1).');
+  return normalizeLocalUrl(value, { name: 'Local server URL', keyHint: '--api-key' });
+}
+
+async function restartProxyIfRunning() {
+  if (runningPid()) { await stop(); await start(); say('RayTrace restarted with it.'); }
+  else if (await healthy(portOf(readConfig()))) say('A RayTrace proxy started outside this CLI is running; restart it to use this.');
+}
+
+async function configureLocalKey(config, flags) {
+  let next;
+  if (flags.remove) {
+    next = { ...config, RAYTACE_LOCAL_URL: '', RAYTACE_LOCAL_MODEL: '', RAYTACE_LOCAL_API_KEY: '' };
+    writeConfig(next);
+    say('Local summary model removed.');
+    await restartProxyIfRunning();
+    return;
+  }
+  let rawUrl = flags.url ?? '';
+  let rawModel = flags.model ?? '';
+  let rawApiKey = flags['api-key'] ?? '';
+  if (!rawUrl && interactive()) rawUrl = await ask('Local OpenAI-compatible base URL (e.g. http://127.0.0.1:11434/v1): ');
+  if (!rawModel && interactive()) rawModel = await ask('Local model name (e.g. qwen2.5:7b): ');
+  if (flags['api-key'] === undefined && interactive() && flags.url === undefined && flags.model === undefined) {
+    rawApiKey = await askSecret('Optional local API key (press Enter to skip): ');
+  }
+  const url = validateLocalUrl(rawUrl);
+  const model = String(rawModel ?? '').trim();
+  if (!model) throw new Error('Local model name is required (--model qwen2.5:7b).');
+  const apiKey = String(rawApiKey ?? '').trim();
+  if (/\s/.test(apiKey)) throw new Error('That does not look like an API key (it has spaces); nothing changed.');
+
+  next = {
+    ...config,
+    RAYTACE_LOCAL_URL: url,
+    RAYTACE_LOCAL_MODEL: model,
+    RAYTACE_LOCAL_API_KEY: apiKey,
+  };
+  writeConfig(next);
+  say(`Local summary model saved in ${paths.config} (${model} @ ${url}).`);
+  await restartProxyIfRunning();
+}
+
 /**
  * `raytrace key` lists the keys; `raytrace key <openrouter|typesafe>` asks for
- * one (typed without echo, or piped in) and saves it; `--remove` deletes it.
- * The key is never taken as an argument, so it stays out of shell history.
+ * one (typed without echo, or piped in) and saves it; `raytrace key local`
+ * sets an OpenAI-compatible local server URL and model; `--remove` deletes it.
+ * Keys are never taken as positional arguments, so they stay out of shell history.
  */
-export async function keyCommand(which, flags) {
+export async function keyCommand(which, flags = {}) {
   const config = readConfig();
   if (!which) {
     for (const [id, key] of Object.entries(KEYS)) say(`${id.padEnd(11)} ${masked(config[key.name])}   ${key.turnsOn}`);
-    say('\nAdd one: raytrace key openrouter   (or typesafe). Remove one: raytrace key openrouter --remove');
+    say(`${'local'.padEnd(11)} ${localSummaryStatus(config)}   step summaries (local OpenAI-compatible server)`);
+    say('\nAdd one: raytrace key openrouter | typesafe | local --url http://127.0.0.1:11434/v1 --model qwen2.5:7b');
+    say('Remove one: raytrace key openrouter --remove');
+    return;
+  }
+  if (which === 'local') {
+    await configureLocalKey(config, flags);
     return;
   }
   const key = KEYS[which];
-  if (!key) throw new Error(`Unknown key "${which}". Use: raytrace key openrouter | typesafe`);
+  if (!key) throw new Error(`Unknown key "${which}". Use: raytrace key openrouter | typesafe | local`);
   let value = '';
   if (!flags.remove) {
     if (interactive()) {
@@ -153,8 +211,7 @@ export async function keyCommand(which, flags) {
   writeConfig(next);
   say(value ? `${key.label} key saved in ${paths.config} (only you can read it).` : `${key.label} key removed.`);
   // A proxy this CLI started is restarted so the key applies.
-  if (runningPid()) { await stop(); await start(); say('RayTrace restarted with it.'); }
-  else if (await healthy(portOf(readConfig()))) say('A RayTrace proxy started outside this CLI is running; restart it to use this.');
+  await restartProxyIfRunning();
 }
 
 // ------------------------------------------------------------------ doctor
@@ -199,6 +256,8 @@ export async function doctor() {
   }
 
   line(config.OPENROUTER_API_KEY ? true : null, 'openrouter', config.OPENROUTER_API_KEY ? 'key set: AI features on' : 'no key: AI features off (raytrace key openrouter)');
+  const hasLocal = Boolean(config.RAYTACE_LOCAL_URL && config.RAYTACE_LOCAL_MODEL);
+  line(hasLocal ? true : null, 'local summaries', hasLocal ? `${config.RAYTACE_LOCAL_MODEL} at ${config.RAYTACE_LOCAL_URL}` : 'not set (raytrace key local --url ... --model ...)');
 
   const pid = checkRunningPid();
   try {

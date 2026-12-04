@@ -414,7 +414,8 @@ export function openEvidenceStore(file, { readOnly = false } = {}) {
     WHERE ${ROUTES} AND s.external_session_id = ? ORDER BY e.started_at_ms DESC LIMIT ?`);
   const exchangesForTurn = q(`SELECT ${EXCHANGE_COLUMNS} FROM agent_exchanges e
     JOIN agent_sessions s ON s.id = e.session_id JOIN agent_turns t ON t.id = e.turn_id
-    WHERE ${ROUTES} AND (e.turn_id = ? OR t.id = ? OR e.id = ?) ORDER BY e.started_at_ms ASC, e.id ASC LIMIT ?`);
+    WHERE ${ROUTES} AND e.turn_id = COALESCE((SELECT id FROM agent_turns WHERE id = ?),
+      (SELECT turn_id FROM agent_exchanges WHERE id = ?)) ORDER BY e.started_at_ms ASC, e.id ASC LIMIT ?`);
   const selectExchange = q(`SELECT ${EXCHANGE_COLUMNS} FROM agent_exchanges e
     JOIN agent_sessions s ON s.id = e.session_id LEFT JOIN agent_turns t ON t.id = e.turn_id WHERE e.id = ?`);
 
@@ -485,7 +486,7 @@ export function openEvidenceStore(file, { readOnly = false } = {}) {
     /** All captured exchanges belonging to one turn (trace), ordered oldest-first. */
     turnExchanges(turnId, {limit = 2001} = {}) {
       if (!turnId) return [];
-      return exchangesForTurn.all(turnId, turnId, turnId, limit).map(hydrate);
+      return exchangesForTurn.all(turnId, turnId, limit).map(hydrate);
     },
 
     findExchange(exchangeId) {

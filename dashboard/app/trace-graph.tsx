@@ -17,7 +17,7 @@
 import { useMemo } from 'react';
 import { ReactFlow, Background, Controls, MiniMap, Handle, Position, type Node, type Edge, type NodeProps } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
-import { type CallVerification, type Trace, type TraceBlock, type SummaryState } from './types';
+import { type CallVerification, type SummaryBackend, type Trace, type TraceBlock, type SummaryState } from './types';
 import { requestSummaryText } from './graph-summary';
 import { completionFailed } from './trace-utils';
 import { money, duration } from './request-metrics';
@@ -26,9 +26,13 @@ import { useTheme } from './theme';
 const NODE_WIDTH = 236;
 const NODE_SPACING = 300;
 
+const BACKEND_LABEL: Record<SummaryBackend, string> = { local: 'local', openrouter: 'OpenRouter', rules: 'rules' };
+
 type NodeData = {
   number: number;
   summaryText: string;
+  summaryBackend?: SummaryBackend;
+  summaryModel?: string;
   failed: boolean | null;
   cost: number | null;
   costEstimated: boolean;
@@ -46,7 +50,17 @@ function RequestNode({ data }: NodeProps<Node<NodeData>>) {
       <Handle type="source" position={Position.Right} style={{ opacity: 0 }} />
       <div className="graph-node-head">
         <span className="graph-node-num">Request #{data.number}</span>
-        {data.failed !== null && <span className={`graph-node-status ${data.failed ? 'fail' : 'ok'}`}>{data.failed ? 'Failed' : 'OK'}</span>}
+        <span className="graph-node-badges">
+          {data.summaryBackend && (
+            <span
+              className={`graph-node-backend b-${data.summaryBackend}`}
+              title={data.summaryModel ? `Summarized via ${data.summaryBackend} (${data.summaryModel})` : `Summarized via ${data.summaryBackend}`}
+            >
+              {BACKEND_LABEL[data.summaryBackend]}
+            </span>
+          )}
+          {data.failed !== null && <span className={`graph-node-status ${data.failed ? 'fail' : 'ok'}`}>{data.failed ? 'Failed' : 'OK'}</span>}
+        </span>
       </div>
       <p className="graph-node-summary">{data.summaryText}</p>
       <div className="graph-node-meta">
@@ -83,6 +97,8 @@ export function TraceGraph({ trace, blocks, summaries, onSelectStep }: { trace: 
         data: {
           number: block.number,
           summaryText: requestSummaryText(calls, summary),
+          summaryBackend: summary?.status === 'ready' ? summary.backend : undefined,
+          summaryModel: summary?.status === 'ready' ? summary.model : undefined,
           failed,
           cost: metric?.cost ?? null,
           costEstimated: metric?.costEstimated ?? false,

@@ -5,6 +5,7 @@ import { trustedOrigin as originAllowed, trustedRequest, hasToken, hasSession, s
 import { ensureToken } from './local-token.mjs';
 /** Local API recorder. Point a compatible client at http://127.0.0.1:8797. */
 import { createServer } from 'node:http';
+import { once } from 'node:events';
 import { appendFile, mkdir, readFile, stat } from 'node:fs/promises';
 import { realpathSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -13,11 +14,11 @@ import { join, dirname, resolve, extname, sep } from 'node:path';
 import { exchangesFromTranscript, parseTranscript, toolResultsFromTranscript } from './claude-code-adapter.mjs';
 import { replayEligibility, createExperiment, runExperiment } from './experiment-engine.mjs';
 import { loadEnvFile } from 'node:process';
-import { providerConfig, routeRequest, selectModel } from './providers.mjs';
+import { providerConfig, routeRequest, selectModel, localProviderConfig, requestLocalChatCompletion } from './providers.mjs';
 import { inspectStep, createStepRun, runDecision } from './step-lab.mjs';
 import { executeSequence } from './execution-runner.mjs';
 import { explanationRequest, parseExplanations } from './explanations.mjs';
-import { summaryRequest, parseSummary, resultText } from './summaries.mjs';
+import { summaryRequest, parseSummary, resultText, localSummaryRequest, formatLocalSummary, rulesSummaryRequest } from './summaries.mjs';
 import { fold as foldEvents, describeAll, undescribed, describeRequest, parseDescriptions, attributeMarked } from './exec-narrative.mjs';
 import { ingestExecutions, attributeLateProcesses } from './runtime-attribution.mjs';
 import { readTraces as traceView } from './trace-view.mjs';
@@ -38,6 +39,8 @@ import { recordSignupPromptState, signupPromptStatus, validEmail } from './signu
 
 try { loadEnvFile(); } catch (error) { if (error.code !== 'ENOENT') throw error; }
 const routing = providerConfig();
+const localSummary = localProviderConfig();
+const rulesOnlySummaries = process.env.RAYTACE_SUMMARY_RULES_ONLY === '1';
 // Summaries default to the cheapest configured alias so per-step summarizing
 // (many small calls) doesn't rack up cost; override with RAYTACE_SUMMARY_MODEL.
 const summaryModel = process.env.RAYTACE_SUMMARY_MODEL
@@ -241,7 +244,9 @@ async function currentSummaryRequest(exchangeId) {
   const ownCalls = (entry.response?.output ?? []).filter((item) => item?.call_id);
   const contexts = db.toolCallContexts(ownCalls.map((item) => item.call_id));
   const ownResults = ownCalls.map((item) => ({ from: item.name, output: resultText(contexts.get(item.call_id)?.result) }));
-  return summaryRequest(entry, exchangeId, summaryModel, ownResults);
+  if (localSummary) return { backend: 'local', ...localSummaryRequest(entry, exchangeId, localSummary.model, ownResults) };
+  if (rulesOnlySummaries) return { backend: 'rules', ...rulesSummaryRequest(entry, exchangeId, ownResults) };
+  return { backend: 'openrouter', ...summaryRequest(entry, exchangeId, summaryModel, ownResults) };
 }
 // Chain of thought (step-attribution.mjs): why one tool call was made. Only
 // for prompts run in the sandbox (rtp- sessions); anything else is refused
@@ -664,7 +669,8 @@ const server = createServer(async (req, res) => {
   // version, or before the step's own result was known, is not served.
   if (req.method === 'GET' && summaryRoute) {
     const request = await currentSummaryRequest(summaryRoute[1]);
-    return json(200, { summary: request ? db.getSummary(request.key) : null, model: summaryModel });
+    const activeModel = localSummary ? localSummary.model : rulesOnlySummaries ? 'rules' : summaryModel;
+    return json(200, { summary: request ? db.getSummary(request.key) : null, model: activeModel });
   }
   const attributionRoute = req.url?.match(/^\/raytace\/attribution\/([A-Za-z0-9_.:-]{1,120})\/(\d{1,5})$/);
   if (req.method === 'GET' && attributionRoute) {
@@ -863,24 +869,50 @@ const server = createServer(async (req, res) => {
   }
   if (req.method === 'POST' && req.url === '/raytace/summaries') {
     try {
-      if (routing.mode !== 'openrouter') return json(400, { error: 'Summaries need an OpenRouter key. Add yours: raytrace key openrouter' });
+      if (!localSummary && !rulesOnlySummaries && routing.mode !== 'openrouter') {
+        return json(400, { error: 'Summaries need a local model (raytrace key local --url ... --model ...) or an OpenRouter key (raytrace key openrouter).' });
+      }
       const config = JSON.parse(requestBody);
       const request = await currentSummaryRequest(config.exchange_id);
       if (!request) return json(404, { error: 'Saved step not found.' });
       const cached = db.getSummary(request.key);
       if (cached) return json(200, cached);
+      if (request.backend === 'rules') {
+        db.putSummary(request.key, config.exchange_id, request.summary);
+        return json(200, request.summary);
+      }
       if (!pendingSummaries.has(request.key)) {
         if (pendingSummaries.size >= MAX_CONCURRENT_SUMMARIES) return json(409, { error: 'Too many summaries in flight. Try again shortly.' });
         const task = (async () => {
+          if (request.backend === 'local') {
+            const completion = await requestLocalChatCompletion(localSummary, {
+              system: request.system,
+              user: request.user,
+              maxTokens: request.maxTokens,
+            });
+            const result = formatLocalSummary(completion, localSummary.model);
+            db.putSummary(request.key, config.exchange_id, result);
+            return result;
+          }
           const routed = routeRequest(routing, { method: 'POST', url: '/v1/responses', headers: {} }, Buffer.from(JSON.stringify(request.payload)));
           const response = await invokeReplay({ headers: routed.headers, upstreamUrl: routed.url }, request.payload, new AbortController().signal);
-          const result = { ...parseSummary(response), model: summaryModel };
+          const result = { ...parseSummary(response), backend: 'openrouter', model: summaryModel };
           db.putSummary(request.key, config.exchange_id, result);
           return result;
         })();
         pendingSummaries.set(request.key, task);
       }
-      try { return json(200, await pendingSummaries.get(request.key)); } finally { pendingSummaries.delete(request.key); }
+      try {
+        return json(200, await pendingSummaries.get(request.key));
+      } catch (error) {
+        if (request.backend === 'local') {
+          console.warn(`Local summary skipped (server unavailable): ${error.message}`);
+          return json(200, { text: null, skipped: true, backend: 'local', reason: error.message });
+        }
+        throw error;
+      } finally {
+        pendingSummaries.delete(request.key);
+      }
     } catch (error) { console.error('Summary generation failed:', error); return json(400, { error: error.message }); }
   }
   if (req.method === 'POST' && req.url === '/raytace/step-runs') {
@@ -938,11 +970,34 @@ const server = createServer(async (req, res) => {
   const session = typeof sessionId === 'string' && /^(?:[a-f0-9-]{36}|rtp-[a-f0-9]{32})$/.test(sessionId) && typeof sessionStartedAt === 'string' && Number.isFinite(Date.parse(sessionStartedAt))
     ? { session_id: sessionId, session_started_at: new Date(sessionStartedAt).toISOString() } : fallbackSession;
   const requestPayload = routed.payload;
+  const upstreamAbort = new AbortController();
+  res.once('close', () => { if (!res.writableEnded) upstreamAbort.abort(); });
   try {
-    const response = await fetch(routed.url, { method: req.method, headers: routed.headers, body: ['GET', 'HEAD'].includes(req.method || '') ? undefined : routed.body, duplex: 'half' });
-    const responseBody = Buffer.from(await response.arrayBuffer()); let responsePayload = null;
+    const response = await fetch(routed.url, { method: req.method, headers: routed.headers, body: ['GET', 'HEAD'].includes(req.method || '') ? undefined : routed.body, duplex: 'half', signal: upstreamAbort.signal });
     const contentType = response.headers.get('content-type') || '';
-    if (responseBody.length <= maxBodyBytes) {
+    const streaming = contentType.includes('text/event-stream');
+    let responseBody; let responseBytes; let responseSha;
+    if (streaming) {
+      const downstreamHeaders = Object.fromEntries(response.headers);
+      delete downstreamHeaders['content-encoding'];
+      delete downstreamHeaders['transfer-encoding'];
+      delete downstreamHeaders['content-length'];
+      res.writeHead(response.status, downstreamHeaders);
+      const chunks = []; let bytes = 0; let capture = true; const digest = createHash('sha256');
+      for await (const part of response.body ?? []) {
+        const chunk = Buffer.from(part); bytes += chunk.length; digest.update(chunk);
+        if (capture && bytes <= maxBodyBytes) chunks.push(chunk);
+        else { capture = false; chunks.length = 0; }
+        if (!res.write(chunk)) await once(res, 'drain', { signal: upstreamAbort.signal });
+      }
+      responseBody = capture ? Buffer.concat(chunks) : null;
+      responseBytes = bytes; responseSha = digest.digest('hex');
+      // The client has every byte; finish its response now so a failure while
+      // recording below can't cut off a stream that already completed.
+      res.end();
+    } else { responseBody = Buffer.from(await response.arrayBuffer()); responseBytes = responseBody.length; responseSha = hash(responseBody); }
+    let responsePayload = null;
+    if (responseBody && responseBody.length <= maxBodyBytes) {
       if (contentType.includes('application/json')) try { responsePayload = JSON.parse(responseBody); } catch { /* record hash */ }
       else if (contentType.includes('text/event-stream')) responsePayload = parseSseResponse(responseBody);
     }
@@ -954,14 +1009,22 @@ const server = createServer(async (req, res) => {
     }
     const completedAt = new Date().toISOString();
     const metrics = requestMetrics({ timestamp: started, completed_at: completedAt, provider: selectedProvider, response: { payload: responsePayload } });
-    await record({ ...session, metrics, event_type: 'model.exchange', trace_id: traceId, span_id: spanId, parent_span_id: req.headers['x-raytace-parent-span-id'] || null, timestamp: started, completed_at: completedAt, provider: selectedProvider, route: req.url, method: req.method, request: { headers: safeHeaders(routed.headers), bytes: routed.body.length, sha256: hash(routed.body), payload: requestPayload && redact(requestPayload) }, response: { status: response.status, headers: safeHeaders(Object.fromEntries(response.headers)), bytes: responseBody.length, sha256: hash(responseBody), payload: responsePayload && redact(responsePayload) } });
+    await record({ ...session, metrics, event_type: 'model.exchange', trace_id: traceId, span_id: spanId, parent_span_id: req.headers['x-raytace-parent-span-id'] || null, timestamp: started, completed_at: completedAt, provider: selectedProvider, route: req.url, method: req.method, request: { headers: safeHeaders(routed.headers), bytes: routed.body.length, sha256: hash(routed.body), payload: requestPayload && redact(requestPayload) }, response: { status: response.status, headers: safeHeaders(Object.fromEntries(response.headers)), bytes: responseBytes, sha256: responseSha, payload: responsePayload && redact(responsePayload) } });
     // fetch decodes compressed bodies; original encoding/length no longer apply.
+    if (streaming) return;
     const downstreamHeaders = Object.fromEntries(response.headers);
     delete downstreamHeaders['content-encoding'];
     delete downstreamHeaders['transfer-encoding'];
     downstreamHeaders['content-length'] = String(responseBody.length);
     res.writeHead(response.status, downstreamHeaders); res.end(responseBody);
-  } catch (error) { await record({ event_type: 'proxy.error', trace_id: traceId, timestamp: started, provider: selectedProvider, route: req.url, error: String(error), cause: error.cause ? { name: error.cause.name, message: error.cause.message, code: error.cause.code } : null }); res.writeHead(502, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: 'raytace_proxy_upstream_error', trace_id: traceId })); }
+  } catch (error) {
+    // The client went away (e.g. Ctrl-C) and we stopped the upstream request on
+    // purpose: that is a cancel, not a proxy error, and there is no one to answer.
+    if (upstreamAbort.signal.aborted) { res.destroy(); return; }
+    await record({ event_type: 'proxy.error', trace_id: traceId, timestamp: started, provider: selectedProvider, route: req.url, error: String(error), cause: error.cause ? { name: error.cause.name, message: error.cause.message, code: error.cause.code } : null });
+    if (res.headersSent) { if (!res.writableEnded) res.destroy(); }
+    else { res.writeHead(502, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: 'raytace_proxy_upstream_error', trace_id: traceId })); }
+  }
 });
 server.on('error', (error) => {
   if (error.code === 'EADDRINUSE') console.error(`RayTrace proxy could not start: port ${port} is already in use. Stop the existing proxy, then try again.`);
