@@ -36,14 +36,18 @@ const TOOLS = {
   WebFetch: 'web', WebSearch: 'web',
   TodoWrite: 'plan', TodoRead: 'plan', AskUserQuestion: 'plan', ExitPlanMode: 'plan', EnterPlanMode: 'plan', ToolSearch: 'plan',
   Task: 'delegate', Agent: 'delegate', Skill: 'delegate', SlashCommand: 'delegate',
-  // Codex, Gemini CLI, and other agents
+  // Codex, Gemini CLI, Antigravity CLI (agy), and other agents
   update_plan: 'plan', view_image: 'read', write_stdin: 'run', web_search: 'web',
-  read_file: 'read', read_many_files: 'read', list_dir: 'search', list_files: 'search', list_directory: 'search',
+  read_file: 'read', read_many_files: 'read', view_file: 'read', view_file_outline: 'read', view_code_item: 'read',
+  list_dir: 'search', list_files: 'search', list_directory: 'search',
   grep_files: 'search', search_files: 'search', search_file_content: 'search', grep_search: 'search',
-  glob: 'search', grep: 'search', ls: 'search',
-  write_file: 'write', edit_file: 'edit', replace: 'edit',
-  web_fetch: 'web', google_web_search: 'web',
+  glob: 'search', find_by_name: 'search', grep: 'search', ls: 'search',
+  write_file: 'write', write_to_file: 'write', edit_file: 'edit', replace: 'edit', replace_file_content: 'edit', multi_replace_file_content: 'edit',
+  web_fetch: 'web', google_web_search: 'web', read_url_content: 'web', view_content_chunk: 'web', search_web: 'web', browser_subagent: 'web',
+  command_status: 'run', send_command_input: 'run', read_terminal: 'run',
   write_todos: 'plan', todo_write: 'plan', save_memory: 'plan',
+  ask_permission: 'plan', ask_question: 'plan', update_focus: 'plan', update_steps: 'plan', task_boundary: 'plan', notify_user: 'plan',
+  invoke_subagent: 'delegate', send_message: 'delegate', define_subagent: 'delegate', manage_subagents: 'delegate', run_workflow: 'delegate', schedule: 'delegate', manage_task: 'delegate',
 };
 /** Tools whose argument is a shell command line. */
 const SHELL_TOOLS = /^(bash|shell|shell_command|exec_command|local_shell|container\.exec|unified_exec|run_terminal_cmd|run_shell_command|run_command|execute_command)$/i;
@@ -60,7 +64,7 @@ function argsOf(argsRaw) {
 
 /** The whole command line a call carries (never clipped), or '' when it has none. */
 function commandOf(args, argsRaw) {
-  const value = args ? (args.cmd ?? args.command ?? args.script) : null;
+  const value = args ? (args.cmd ?? args.command ?? args.CommandLine ?? args.command_line ?? args.script) : null;
   if (Array.isArray(value)) {
     const parts = value.map(String);
     const wrapped = /(^|\/)(ba|z)?sh$/.test(parts[0] || '') && /^-\w*c$/.test(parts[1] || '');

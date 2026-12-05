@@ -70,7 +70,7 @@ export function payloadToText(value, depth = 0) {
   if (typeof value === 'number' || typeof value === 'boolean') return String(value);
   if (Array.isArray(value)) return value.map((item) => payloadToText(item, depth + 1)).filter(Boolean).join('\n');
   if (typeof value === 'object') {
-    const preferred = ['text', 'content', 'output', 'command', 'cmd', 'script', 'message', 'error']
+    const preferred = ['text', 'content', 'output', 'command', 'CommandLine', 'cmd', 'script', 'TargetFile', 'AbsolutePath', 'message', 'error']
       .map((key) => payloadToText(value[key], depth + 1)).filter(Boolean);
     if (preferred.length) return preferred.join('\n');
     return Object.values(value).map((item) => payloadToText(item, depth + 1)).filter(Boolean).join('\n');
@@ -79,7 +79,8 @@ export function payloadToText(value, depth = 0) {
 }
 
 const PATH_KEYS = new Set(['path', 'file_path', 'filepath', 'file', 'filename', 'cwd', 'workdir',
-  'directory', 'dir', 'target', 'source', 'destination', 'old_path', 'new_path', 'notebook_path']);
+  'directory', 'dir', 'dir_path', 'directorypath', 'searchpath', 'searchdirectory', 'target', 'targetfile',
+  'absolutepath', 'absolute_path', 'source', 'destination', 'old_path', 'new_path', 'notebook_path']);
 
 /** File paths named in tool arguments (for file: search). */
 export function extractFilePaths(value, out = new Set(), depth = 0) {
@@ -113,10 +114,10 @@ export function commandTextOf(args) {
   let value = args;
   if (typeof value === 'string') { try { value = JSON.parse(value); } catch { return value.slice(0, 400); } }
   if (value && typeof value === 'object' && !Array.isArray(value)) {
-    const cmd = value.cmd ?? value.command ?? value.script;
+    const cmd = value.cmd ?? value.command ?? value.CommandLine ?? value.command_line ?? value.script;
     if (Array.isArray(cmd)) return cmd.map(String).join(' ').slice(0, 400);
     if (typeof cmd === 'string' && cmd.trim()) return cmd.trim().slice(0, 400);
-    const file = value.file_path ?? value.path ?? value.file;
+    const file = value.file_path ?? value.TargetFile ?? value.AbsolutePath ?? value.absolute_path ?? value.path ?? value.file;
     if (typeof file === 'string') return file.slice(0, 400);
   }
   if (Array.isArray(value)) return value.map(String).join(' ').slice(0, 400);

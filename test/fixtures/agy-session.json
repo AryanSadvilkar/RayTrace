@@ -1,0 +1,334 @@
+[
+  {
+    "event_type": "model.exchange",
+    "provider": "agy",
+    "agent_name": "agy",
+    "agent_session_id": "agy_ses_fixture_001",
+    "trace_id": "11111111-aaaa-4bbb-8ccc-000000000001",
+    "span_id": "22222222-aaaa-4bbb-8ccc-000000000001",
+    "parent_span_id": null,
+    "timestamp": "2026-12-05T04:00:00.000Z",
+    "completed_at": "2026-12-05T04:00:01.250Z",
+    "route": "/v1beta/models/gemini-2.5-pro:streamGenerateContent",
+    "method": "POST",
+    "request": {
+      "headers": {
+        "content-type": "application/json",
+        "user-agent": "antigravity-cli/1.5.24"
+      },
+      "payload": {
+        "model": "gemini-2.5-pro",
+        "systemInstruction": {
+          "parts": [
+            {
+              "text": "You are Google Antigravity CLI running inside a sandboxed /workspace."
+            }
+          ]
+        },
+        "tools": [
+          {
+            "functionDeclarations": [
+              { "name": "list_dir", "parameters": { "type": "OBJECT" } },
+              { "name": "grep_search", "parameters": { "type": "OBJECT" } },
+              { "name": "view_file", "parameters": { "type": "OBJECT" } },
+              { "name": "replace_file_content", "parameters": { "type": "OBJECT" } },
+              { "name": "write_to_file", "parameters": { "type": "OBJECT" } },
+              { "name": "run_command", "parameters": { "type": "OBJECT" } },
+              { "name": "search_web", "parameters": { "type": "OBJECT" } },
+              { "name": "read_url_content", "parameters": { "type": "OBJECT" } }
+            ]
+          }
+        ],
+        "contents": [
+          {
+            "role": "user",
+            "parts": [
+              {
+                "text": "Inspect /workspace/src, fix the timeout boundary check in src/auth.ts, document it, and run npm test."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "text/event-stream"
+      },
+      "payload": {
+        "stream": true,
+        "events": [
+          {
+            "responseId": "agy_resp_001",
+            "modelVersion": "gemini-2.5-pro",
+            "candidates": [
+              {
+                "content": {
+                  "role": "model",
+                  "parts": [
+                    {
+                      "text": "Listing src/ and reading src/auth.ts first.",
+                      "thought": true
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "responseId": "agy_resp_001",
+            "modelVersion": "gemini-2.5-pro",
+            "candidates": [
+              {
+                "content": {
+                  "role": "model",
+                  "parts": [
+                    {
+                      "functionCall": {
+                        "id": "agy_call_ls",
+                        "name": "list_dir",
+                        "args": { "DirectoryPath": "/workspace/src" }
+                      }
+                    },
+                    {
+                      "functionCall": {
+                        "id": "agy_call_grep",
+                        "name": "grep_search",
+                        "args": { "SearchPath": "/workspace/src", "Query": "timeoutMs" }
+                      }
+                    },
+                    {
+                      "functionCall": {
+                        "id": "agy_call_view",
+                        "name": "view_file",
+                        "args": { "AbsolutePath": "/workspace/src/auth.ts", "StartLine": 1, "EndLine": 40 }
+                      }
+                    }
+                  ]
+                },
+                "finishReason": "STOP"
+              }
+            ],
+            "usageMetadata": {
+              "promptTokenCount": 1400,
+              "candidatesTokenCount": 95,
+              "thoughtsTokenCount": 45,
+              "cachedContentTokenCount": 300,
+              "totalTokenCount": 1540
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "event_type": "model.exchange",
+    "provider": "agy",
+    "agent_name": "agy",
+    "agent_session_id": "agy_ses_fixture_001",
+    "trace_id": "11111111-aaaa-4bbb-8ccc-000000000001",
+    "span_id": "22222222-aaaa-4bbb-8ccc-000000000002",
+    "parent_span_id": null,
+    "timestamp": "2026-12-05T04:00:01.600Z",
+    "completed_at": "2026-12-05T04:00:02.900Z",
+    "route": "/v1beta/models/gemini-2.5-pro:streamGenerateContent",
+    "method": "POST",
+    "request": {
+      "headers": {
+        "content-type": "application/json",
+        "user-agent": "antigravity-cli/1.5.24"
+      },
+      "payload": {
+        "model": "gemini-2.5-pro",
+        "contents": [
+          {
+            "role": "user",
+            "parts": [
+              {
+                "text": "Inspect /workspace/src, fix the timeout boundary check in src/auth.ts, document it, and run npm test."
+              }
+            ]
+          },
+          {
+            "role": "model",
+            "parts": [
+              { "functionCall": { "id": "agy_call_ls", "name": "list_dir", "args": { "DirectoryPath": "/workspace/src" } } },
+              { "functionCall": { "id": "agy_call_grep", "name": "grep_search", "args": { "SearchPath": "/workspace/src", "Query": "timeoutMs" } } },
+              { "functionCall": { "id": "agy_call_view", "name": "view_file", "args": { "AbsolutePath": "/workspace/src/auth.ts", "StartLine": 1, "EndLine": 40 } } }
+            ]
+          },
+          {
+            "role": "user",
+            "parts": [
+              { "functionResponse": { "id": "agy_call_ls", "name": "list_dir", "response": { "output": "auth.ts\nsession.ts\n" } } },
+              { "functionResponse": { "id": "agy_call_grep", "name": "grep_search", "response": { "output": "src/auth.ts:14: return elapsed > timeoutMs;" } } },
+              { "functionResponse": { "id": "agy_call_view", "name": "view_file", "response": { "output": "export const expired = (elapsed, timeoutMs) => elapsed > timeoutMs;" } } }
+            ]
+          }
+        ]
+      }
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "text/event-stream"
+      },
+      "payload": {
+        "stream": true,
+        "events": [
+          {
+            "responseId": "agy_resp_002",
+            "modelVersion": "gemini-2.5-pro",
+            "candidates": [
+              {
+                "content": {
+                  "role": "model",
+                  "parts": [
+                    {
+                      "functionCall": {
+                        "id": "agy_call_edit",
+                        "name": "replace_file_content",
+                        "args": {
+                          "TargetFile": "/workspace/src/auth.ts",
+                          "TargetContent": "elapsed > timeoutMs",
+                          "ReplacementContent": "elapsed >= timeoutMs",
+                          "StartLine": 14,
+                          "EndLine": 14,
+                          "AllowMultiple": false
+                        }
+                      }
+                    },
+                    {
+                      "functionCall": {
+                        "id": "agy_call_write",
+                        "name": "write_to_file",
+                        "args": {
+                          "TargetFile": "/workspace/src/auth-notes.md",
+                          "CodeContent": "Fixed boundary timeout comparison in src/auth.ts.\n",
+                          "Overwrite": true
+                        }
+                      }
+                    },
+                    {
+                      "functionCall": {
+                        "id": "agy_call_cmd",
+                        "name": "run_command",
+                        "args": {
+                          "CommandLine": "npm test",
+                          "Cwd": "/workspace"
+                        }
+                      }
+                    }
+                  ]
+                },
+                "finishReason": "STOP"
+              }
+            ],
+            "usageMetadata": {
+              "promptTokenCount": 2150,
+              "candidatesTokenCount": 140,
+              "thoughtsTokenCount": 30,
+              "cachedContentTokenCount": 900,
+              "totalTokenCount": 2320
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "event_type": "model.exchange",
+    "provider": "agy",
+    "agent_name": "agy",
+    "agent_session_id": "agy_ses_fixture_001",
+    "trace_id": "11111111-aaaa-4bbb-8ccc-000000000001",
+    "span_id": "22222222-aaaa-4bbb-8ccc-000000000003",
+    "parent_span_id": null,
+    "timestamp": "2026-12-05T04:00:03.200Z",
+    "completed_at": "2026-12-05T04:00:04.100Z",
+    "route": "/v1beta/models/gemini-2.5-pro:generateContent",
+    "method": "POST",
+    "request": {
+      "headers": {
+        "content-type": "application/json",
+        "user-agent": "antigravity-cli/1.5.24"
+      },
+      "payload": {
+        "model": "gemini-2.5-pro",
+        "contents": [
+          {
+            "role": "user",
+            "parts": [
+              {
+                "text": "Inspect /workspace/src, fix the timeout boundary check in src/auth.ts, document it, and run npm test."
+              }
+            ]
+          },
+          {
+            "role": "model",
+            "parts": [
+              { "functionCall": { "id": "agy_call_ls", "name": "list_dir", "args": { "DirectoryPath": "/workspace/src" } } },
+              { "functionCall": { "id": "agy_call_grep", "name": "grep_search", "args": { "SearchPath": "/workspace/src", "Query": "timeoutMs" } } },
+              { "functionCall": { "id": "agy_call_view", "name": "view_file", "args": { "AbsolutePath": "/workspace/src/auth.ts", "StartLine": 1, "EndLine": 40 } } }
+            ]
+          },
+          {
+            "role": "user",
+            "parts": [
+              { "functionResponse": { "id": "agy_call_ls", "name": "list_dir", "response": { "output": "auth.ts\nsession.ts\n" } } },
+              { "functionResponse": { "id": "agy_call_grep", "name": "grep_search", "response": { "output": "src/auth.ts:14: return elapsed > timeoutMs;" } } },
+              { "functionResponse": { "id": "agy_call_view", "name": "view_file", "response": { "output": "export const expired = (elapsed, timeoutMs) => elapsed > timeoutMs;" } } }
+            ]
+          },
+          {
+            "role": "model",
+            "parts": [
+              { "functionCall": { "id": "agy_call_edit", "name": "replace_file_content", "args": { "TargetFile": "/workspace/src/auth.ts", "TargetContent": "elapsed > timeoutMs", "ReplacementContent": "elapsed >= timeoutMs", "StartLine": 14, "EndLine": 14 } } },
+              { "functionCall": { "id": "agy_call_write", "name": "write_to_file", "args": { "TargetFile": "/workspace/src/auth-notes.md", "CodeContent": "Fixed boundary timeout comparison in src/auth.ts.\n", "Overwrite": true } } },
+              { "functionCall": { "id": "agy_call_cmd", "name": "run_command", "args": { "CommandLine": "npm test", "Cwd": "/workspace" } } }
+            ]
+          },
+          {
+            "role": "user",
+            "parts": [
+              { "functionResponse": { "id": "agy_call_edit", "name": "replace_file_content", "response": { "output": "Updated /workspace/src/auth.ts" } } },
+              { "functionResponse": { "id": "agy_call_write", "name": "write_to_file", "response": { "output": "Wrote /workspace/src/auth-notes.md" } } },
+              { "functionResponse": { "id": "agy_call_cmd", "name": "run_command", "response": { "output": "1 passing\n" } } }
+            ]
+          }
+        ]
+      }
+    },
+    "response": {
+      "status": 200,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "payload": {
+        "responseId": "agy_resp_003",
+        "modelVersion": "gemini-2.5-pro",
+        "candidates": [
+          {
+            "content": {
+              "role": "model",
+              "parts": [
+                {
+                  "text": "Updated `src/auth.ts` to use `>=`, documented the fix in `src/auth-notes.md`, and verified with `npm test` (1 passing)."
+                }
+              ]
+            },
+            "finishReason": "STOP"
+          }
+        ],
+        "usageMetadata": {
+          "promptTokenCount": 2600,
+          "candidatesTokenCount": 55,
+          "thoughtsTokenCount": 15,
+          "cachedContentTokenCount": 1400,
+          "totalTokenCount": 2670
+        }
+      }
+    }
+  }
+]

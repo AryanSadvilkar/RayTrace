@@ -651,7 +651,7 @@ export async function create(flags) {
     }
   }
   if (box.model_billing_mode === 'managed') say(describeModel(box));
-  else say('The first time, Claude Code (or Codex / Gemini CLI) asks you to sign in inside the sandbox: use your own account.');
+  else say('The first time, Claude Code (or Codex / Gemini CLI / Antigravity CLI) asks you to sign in inside the sandbox: use your own account.');
   say(`Open it:  raytrace connect ${box.id}${agent ? ` --${agent}` : ''}`);
   if (notConnected) {
     throw new Error(`${box.id} was created, but not connected to GitHub: ${notConnected.message}\n`
@@ -805,7 +805,7 @@ export async function shell(id, flags = {}) {
     req.on('upgrade', (_response, socket, head) => {
       const agent = AGENTS[selectedAgent];
       say(agent ? `Connected to ${id}, starting ${agent.name} without approval prompts (the sandbox is what contains it); when it exits you are in the sandbox's shell. The sandbox keeps running.\n`
-        : `Connected to ${id}. Run \`claude\`, \`codex\`, or \`gemini\` here; exit to leave. The sandbox keeps running.\n`);
+        : `Connected to ${id}. Run \`claude\`, \`codex\`, \`gemini\`, or \`agy\` here; exit to leave. The sandbox keeps running.\n`);
       if (head.length) stdout.write(head);
       // The API's shell takes no command: the agent is started by typing it, which the terminal holds until the shell reads it.
       if (agent) socket.write(`${agent.command}\r`);

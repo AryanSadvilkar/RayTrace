@@ -19,7 +19,7 @@ const MAX_BODY = 4_500_000;
 const MAX_MODEL_BODY = 20_000_000;
 
 const isModelRoute = (url) => typeof url === 'string' && (
-  url.startsWith('/v1/') || url.startsWith('/v1beta/') || url.startsWith('/gemini/') || url.startsWith('/openrouter/v1/')
+  url.startsWith('/v1/') || url.startsWith('/v1beta/') || url.startsWith('/v1beta1/') || url.startsWith('/gemini/') || url.startsWith('/agy/') || url.startsWith('/openrouter/v1/')
 );
 
 export function startSandboxBridge({ dataDir, port, ingest, forwardModel = null }) {

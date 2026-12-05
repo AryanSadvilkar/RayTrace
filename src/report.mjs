@@ -20,7 +20,10 @@ const MAX_COMMANDS = 30;
 const MAX_FILES = 40;
 const MAX_VIOLATIONS = 40;
 const COMMAND_CHARS = 120;
-const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'apply_patch', 'write_file', 'edit_file', 'replace']);
+const WRITE_TOOLS = new Set([
+  'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'apply_patch',
+  'write_file', 'write_to_file', 'edit_file', 'replace', 'replace_file_content', 'multi_replace_file_content',
+]);
 
 // What a key or token looks like. A `name=value` match keeps the name.
 const SECRETS = [
@@ -36,6 +39,7 @@ const SECRETS = [
   /\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}/g, // Stripe secret and restricted keys
   /\bwhsec_[A-Za-z0-9]{16,}/g, // Stripe webhook signing secret
   /\bAIza[0-9A-Za-z_-]{35}/g, // Google API key
+  /\bya29\.[0-9A-Za-z._-]{20,}/g, // Google OAuth access token
   /https:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9/_-]{20,}/g, // Slack webhook URL
   /\bglpat-[A-Za-z0-9_-]{20,}/g, // GitLab personal access token
   /\bnpm_[A-Za-z0-9]{36}\b/g, // npm access token

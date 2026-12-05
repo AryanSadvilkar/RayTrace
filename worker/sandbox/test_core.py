@@ -458,5 +458,32 @@ class GeminiCliTests(unittest.TestCase):
         self.assertIn('command -v gemini', shell_cmd)
 
 
+class AgyCliTests(unittest.TestCase):
+    def test_agy_agent_auth_and_hooks_config(self):
+        self.assertEqual(mechanics.AGENTS['agy'], ('Antigravity CLI', 'agy --dangerously-skip-permissions'))
+        self.assertIn('.gemini/antigravity-cli/settings.json', mechanics.AUTH_ALLOWLIST)
+        hooks_cfg = json.loads(mechanics.AGY_HOOKS_CONFIG.decode())
+        self.assertIn('PreToolUse', hooks_cfg['raytrace-guardrails'])
+        self.assertIn('PostToolUse', hooks_cfg['raytrace-guardrails'])
+
+    def test_install_hooks_and_shell_export_agy_env(self):
+        writes = []
+        with mock.patch.object(mechanics, 'write_as_root', side_effect=lambda *args: writes.append(args)), \
+                mock.patch('subprocess.run', return_value=mock.Mock(returncode=0)) as sub:
+            mechanics.install_claude_hooks(SID, b'// hook script\n')
+            mechanics.shell(SID, agent='agy')
+        paths = [path for _container, path, _content in writes]
+        self.assertIn('/opt/raytace-agy/hooks.json', paths)
+        self.assertIn('/opt/raytace-agy/hook.mjs', paths)
+        self.assertIn('/opt/raytace-agy/sync-settings.mjs', paths)
+        self.assertIn('/opt/raytace-agy/relay.mjs', paths)
+        shell_cmd = sub.call_args[0][0][-1]
+        self.assertIn('AGY_CLI_DISABLE_AUTO_UPDATE=true', shell_cmd)
+        self.assertIn('sync-settings.mjs', shell_cmd)
+        self.assertIn('GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:18798', shell_cmd)
+        self.assertIn('GEMINI_API_BASE=http://127.0.0.1:18798', shell_cmd)
+        self.assertIn('command -v agy', shell_cmd)
+
+
 if __name__ == '__main__':
     unittest.main()

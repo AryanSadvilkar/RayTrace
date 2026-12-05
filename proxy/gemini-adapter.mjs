@@ -19,25 +19,54 @@ export const GEMINI_TOOL_MAP = Object.freeze({
   bash: 'Bash',
   run_command: 'Bash',
   execute_command: 'Bash',
+  command_status: 'BashOutput',
+  send_command_input: 'BashOutput',
+  read_terminal: 'BashOutput',
   read_file: 'Read',
   read_many_files: 'Read',
+  view_file: 'Read',
+  view_file_outline: 'Read',
+  view_code_item: 'Read',
   write_file: 'Write',
+  write_to_file: 'Write',
   edit_file: 'Edit',
   replace: 'Edit',
+  replace_file_content: 'Edit',
+  multi_replace_file_content: 'Edit',
   list_directory: 'LS',
   list_dir: 'LS',
   ls: 'LS',
   glob: 'Glob',
+  find_by_name: 'Glob',
   grep: 'Grep',
   search_file_content: 'Grep',
   grep_search: 'Grep',
   web_fetch: 'WebFetch',
+  read_url_content: 'WebFetch',
+  view_content_chunk: 'WebFetch',
   google_web_search: 'WebSearch',
   web_search: 'WebSearch',
+  search_web: 'WebSearch',
   write_todos: 'TodoWrite',
   todo_write: 'TodoWrite',
   save_memory: 'TodoWrite',
+  update_focus: 'TodoWrite',
+  update_steps: 'TodoWrite',
+  task_boundary: 'TodoWrite',
+  ask_permission: 'AskUserQuestion',
+  ask_question: 'AskUserQuestion',
+  notify_user: 'AskUserQuestion',
+  invoke_subagent: 'Agent',
+  send_message: 'Agent',
+  define_subagent: 'Agent',
+  manage_subagents: 'Agent',
+  run_workflow: 'Agent',
+  schedule: 'Agent',
+  manage_task: 'Agent',
+  browser_subagent: 'WebFetch',
 });
+
+export const AGY_TOOL_MAP = GEMINI_TOOL_MAP;
 
 const GEMINI_DISTINCTIVE_TOOLS = new Set([
   'run_shell_command',
@@ -47,6 +76,23 @@ const GEMINI_DISTINCTIVE_TOOLS = new Set([
   'read_many_files',
   'write_todos',
   'save_memory',
+]);
+
+const AGY_DISTINCTIVE_TOOLS = new Set([
+  'write_to_file',
+  'replace_file_content',
+  'multi_replace_file_content',
+  'view_file',
+  'view_file_outline',
+  'view_code_item',
+  'find_by_name',
+  'command_status',
+  'send_command_input',
+  'read_url_content',
+  'ask_permission',
+  'invoke_subagent',
+  'update_focus',
+  'update_steps',
 ]);
 
 // USD per 1M tokens (Google Gemini Developer API standard rates, longest prefix wins).
@@ -143,38 +189,56 @@ export function normalizeGeminiToolArgs(canonicalName, argsRaw) {
 
   const out = { ...obj };
   if (canonicalName === 'Bash') {
-    const command = out.command ?? out.cmd ?? out.script;
+    const command = out.command ?? out.CommandLine ?? out.command_line ?? out.cmd ?? out.script;
     if (command !== undefined) out.command = command;
-    if (out.path === undefined && out.dir_path !== undefined) out.path = out.dir_path;
+    if (out.path === undefined && (out.dir_path !== undefined || out.Cwd !== undefined || out.cwd !== undefined)) {
+      out.path = out.dir_path ?? out.Cwd ?? out.cwd;
+    }
   } else if (canonicalName === 'Read' || canonicalName === 'Write' || canonicalName === 'Edit') {
-    const filePath = out.file_path ?? out.absolute_path ?? out.filePath ?? out.path
+    const filePath = out.file_path ?? out.TargetFile ?? out.AbsolutePath ?? out.File ?? out.absolute_path ?? out.filePath ?? out.path
       ?? (Array.isArray(out.paths) ? out.paths.find((p) => typeof p === 'string' && p) : undefined);
     if (filePath !== undefined) out.file_path = filePath;
-    if (canonicalName === 'Read' && out.offset === undefined && Number.isFinite(out.start_line)) {
-      out.offset = out.start_line;
+    if (canonicalName === 'Read' && out.offset === undefined) {
+      if (Number.isFinite(out.start_line)) out.offset = out.start_line;
+      else if (Number.isFinite(out.StartLine)) out.offset = out.StartLine;
+    }
+    if (canonicalName === 'Write' && out.content === undefined && out.CodeContent !== undefined) {
+      out.content = out.CodeContent;
     }
     if (canonicalName === 'Edit') {
-      if (out.old_string === undefined && out.oldString !== undefined) out.old_string = out.oldString;
-      if (out.new_string === undefined && out.newString !== undefined) out.new_string = out.newString;
-      if (out.replace_all === undefined && out.replaceAll !== undefined) out.replace_all = out.replaceAll;
+      if (out.old_string === undefined) out.old_string = out.oldString ?? out.TargetContent ?? out.ReplacementChunks?.[0]?.TargetContent;
+      if (out.new_string === undefined) out.new_string = out.newString ?? out.ReplacementContent ?? out.ReplacementChunks?.[0]?.ReplacementContent;
+      if (out.replace_all === undefined && (out.replaceAll !== undefined || out.AllowMultiple !== undefined)) {
+        out.replace_all = out.replaceAll ?? out.AllowMultiple;
+      }
     }
   } else if (canonicalName === 'Grep') {
-    if (out.path === undefined && (out.dir_path !== undefined || out.directory !== undefined)) {
-      out.path = out.dir_path ?? out.directory;
+    if (out.path === undefined && (out.dir_path !== undefined || out.SearchPath !== undefined || out.directory !== undefined)) {
+      out.path = out.dir_path ?? out.SearchPath ?? out.directory;
     }
-    if (out.glob === undefined && out.include !== undefined) out.glob = out.include;
-    if (out.pattern === undefined && out.query !== undefined) out.pattern = out.query;
+    if (out.glob === undefined && (out.include !== undefined || out.Includes !== undefined)) {
+      out.glob = out.include ?? out.Includes;
+    }
+    if (out.pattern === undefined && (out.query !== undefined || out.Query !== undefined)) {
+      out.pattern = out.query ?? out.Query;
+    }
   } else if (canonicalName === 'Glob' || canonicalName === 'LS') {
-    if (out.path === undefined && (out.dir_path !== undefined || out.directory !== undefined)) {
-      out.path = out.dir_path ?? out.directory;
+    if (out.path === undefined && (out.dir_path !== undefined || out.DirectoryPath !== undefined || out.SearchDirectory !== undefined || out.directory !== undefined)) {
+      out.path = out.dir_path ?? out.DirectoryPath ?? out.SearchDirectory ?? out.directory;
+    }
+    if (canonicalName === 'Glob' && out.pattern === undefined && out.Pattern !== undefined) {
+      out.pattern = out.Pattern;
     }
   } else if (canonicalName === 'WebFetch') {
+    if (out.url === undefined && out.Url !== undefined) out.url = out.Url;
     if (out.url === undefined && typeof out.prompt === 'string') {
       const urlMatch = out.prompt.match(/https?:\/\/\S+/i);
       if (urlMatch) out.url = urlMatch[0];
     }
   } else if (canonicalName === 'WebSearch') {
-    if (out.query === undefined && out.search_query !== undefined) out.query = out.search_query;
+    if (out.query === undefined && (out.Query !== undefined || out.search_query !== undefined)) {
+      out.query = out.Query ?? out.search_query;
+    }
   }
   return { argsObject: out, argumentsJson: JSON.stringify(out) };
 }
@@ -231,31 +295,63 @@ function normalizeGeminiTools(tools) {
   return out;
 }
 
-/** Detects whether an HTTP request / payload originates from Gemini CLI or targets Gemini API. */
+function payloadToolNames(payload) {
+  const names = [];
+  if (!payload || typeof payload !== 'object') return names;
+  if (Array.isArray(payload.tools)) {
+    for (const tool of payload.tools) {
+      if (Array.isArray(tool?.functionDeclarations)) {
+        for (const fn of tool.functionDeclarations) {
+          if (fn?.name) names.push(String(fn.name).toLowerCase());
+        }
+      }
+      const name = tool?.name ?? tool?.function?.name;
+      if (name) names.push(String(name).toLowerCase());
+    }
+  }
+  return names;
+}
+
+/** Detects whether an HTTP request / payload originates from Antigravity CLI (`agy`). */
+export function isAgyRequest(req, payload = req?.payload, provider = null) {
+  if (provider === 'agy') return true;
+  const agentHeader = String(req?.headers?.['x-raytace-agent'] ?? '').toLowerCase();
+  if (agentHeader === 'agy' || agentHeader === 'antigravity' || agentHeader === 'antigravity-cli') return true;
+  const upstreamHeader = String(req?.headers?.['x-raytace-upstream'] ?? '').toLowerCase();
+  if (upstreamHeader === 'agy') return true;
+  const routePath = String(req?.url ?? '').split('?')[0];
+  if (routePath.startsWith('/agy/')) return true;
+  return payloadToolNames(payload).some((name) => AGY_DISTINCTIVE_TOOLS.has(name));
+}
+
+/** Detects whether an HTTP request / payload originates from Gemini CLI or targets Gemini API (including `agy`). */
 export function isGeminiRequest(req, payload = req?.payload, provider = null) {
-  if (provider === 'gemini') return true;
+  if (provider === 'gemini' || provider === 'agy') return true;
+  if (isAgyRequest(req, payload, provider)) return true;
   const agentHeader = String(req?.headers?.['x-raytace-agent'] ?? '').toLowerCase();
   if (agentHeader === 'gemini' || agentHeader === 'gemini-cli') return true;
   const upstreamHeader = String(req?.headers?.['x-raytace-upstream'] ?? '').toLowerCase();
   if (upstreamHeader === 'gemini') return true;
   const routePath = String(req?.url ?? '').split('?')[0];
-  if (routePath.startsWith('/v1beta/') || routePath.startsWith('/gemini/')
+  if (routePath.startsWith('/v1beta/') || routePath.startsWith('/gemini/') || routePath.startsWith('/agy/')
     || /\/models\/[^/]+:(?:streamG|g)enerateContent$/.test(routePath)) return true;
   if (payload && typeof payload === 'object') {
     if (Array.isArray(payload.contents)) return true;
-    if (Array.isArray(payload.tools)) {
-      for (const tool of payload.tools) {
-        if (Array.isArray(tool?.functionDeclarations)) return true;
-        const name = String(tool?.name ?? tool?.function?.name ?? '').toLowerCase();
-        if (GEMINI_DISTINCTIVE_TOOLS.has(name)) return true;
-      }
-    }
+    if (Array.isArray(payload.tools) && payload.tools.some((t) => Array.isArray(t?.functionDeclarations))) return true;
+    if (payloadToolNames(payload).some((name) => GEMINI_DISTINCTIVE_TOOLS.has(name))) return true;
   }
   return false;
 }
 
+export function isAgyExchange(row) {
+  if (!row || typeof row !== 'object') return false;
+  if (row.agent_name === 'agy' || row.provider === 'agy' || row.source?.kind === 'agy') return true;
+  return isAgyRequest({ url: row.route, headers: row.request?.headers }, row.request?.payload, row.provider);
+}
+
 export function isGeminiExchange(row) {
   if (!row || typeof row !== 'object') return false;
+  if (isAgyExchange(row)) return true;
   if (row.agent_name === 'gemini' || row.provider === 'gemini' || row.source?.kind === 'gemini') return true;
   return isGeminiRequest({ url: row.route, headers: row.request?.headers }, row.request?.payload, row.provider);
 }
@@ -684,9 +780,11 @@ function normalizeResponsePayload(payload, fallbackModel = null) {
  * REST/SSE or OpenAI-compatible wire formats) into RayTrace's canonical
  * `model.exchange` shape with normalized tool calls, usage/cost, and `agent_name: 'gemini'`.
  */
-export function normalizeGeminiExchange(exchange, { rawRoute = null } = {}) {
+export function normalizeGeminiExchange(exchange, { rawRoute = null, agentName = null } = {}) {
   if (!exchange || typeof exchange !== 'object') return exchange;
   const routeForModel = rawRoute ?? exchange.route ?? null;
+  const resolvedAgent = agentName
+    ?? (exchange.agent_name === 'agy' || isAgyExchange(exchange) ? 'agy' : exchange.agent_name || 'gemini');
   const reqPayload = normalizeRequestPayload(exchange.request?.payload ?? null, routeForModel);
   const resPayload = normalizeResponsePayload(exchange.response?.payload ?? null, reqPayload?.model ?? null);
   const model = resPayload?.model ?? reqPayload?.model ?? null;
@@ -712,7 +810,7 @@ export function normalizeGeminiExchange(exchange, { rawRoute = null } = {}) {
 
   return {
     ...exchange,
-    agent_name: 'gemini',
+    agent_name: resolvedAgent,
     metrics,
     request: exchange.request ? { ...exchange.request, payload: reqPayload } : exchange.request,
     response: exchange.response ? { ...exchange.response, payload: resPayload } : exchange.response,
@@ -735,10 +833,18 @@ function toIso(value, fallbackMs) {
 export function exchangesFromGeminiSession(session, {
   sessionId: filedUnder = null,
   sessionStartedAt = null,
+  agentName = 'gemini',
+  provider = 'gemini',
 } = {}) {
   if (Array.isArray(session)) {
+    const isStreamJson = session.some((row) => row && typeof row.event === 'string');
+    if (isStreamJson) {
+      return exchangesFromAgyStreamEvents(session, { sessionId: filedUnder, sessionStartedAt, agentName, provider });
+    }
     const exchanges = session.map((row) => {
-      const normalized = normalizeGeminiExchange(row);
+      const resolvedAgent = row?.agent_name ?? (isAgyExchange(row) ? 'agy' : agentName);
+      const resolvedProvider = row?.provider ?? (resolvedAgent === 'agy' ? 'agy' : provider);
+      const normalized = normalizeGeminiExchange({ ...row, provider: resolvedProvider }, { agentName: resolvedAgent });
       return {
         ...normalized,
         ...(filedUnder ? { session_id: filedUnder } : {}),
@@ -757,7 +863,7 @@ export function exchangesFromGeminiSession(session, {
   }
 
   const messages = Array.isArray(session?.messages) ? session.messages : [];
-  const rawSessionId = session?.sessionId ?? 'gemini-session';
+  const rawSessionId = session?.sessionId ?? `${agentName}-session`;
   const sessionId = filedUnder ?? rawSessionId;
   const firstMs = Number.isFinite(Date.parse(session?.startTime ?? ''))
     ? Date.parse(session.startTime)
@@ -780,9 +886,9 @@ export function exchangesFromGeminiSession(session, {
       lastMs = msgMs;
       continue;
     }
-    if (type !== 'gemini' && type !== 'model' && type !== 'assistant') continue;
+    if (type !== 'gemini' && type !== 'model' && type !== 'assistant' && type !== 'agy') continue;
 
-    const msgId = msg.id ?? stableId('gemini-msg', rawSessionId, String(exchanges.length));
+    const msgId = msg.id ?? stableId(`${agentName}-msg`, rawSessionId, String(exchanges.length));
     const model = msg.model ?? session?.model ?? 'gemini-2.5-pro';
     const output = [];
     const results = [];
@@ -834,13 +940,13 @@ export function exchangesFromGeminiSession(session, {
       session_id: sessionId,
       session_started_at: startedAt,
       agent_session_id: rawSessionId,
-      agent_name: 'gemini',
-      trace_id: stableId('gemini-trace', rawSessionId, msgId),
-      span_id: stableId('gemini-span', rawSessionId, msgId),
+      agent_name: agentName,
+      trace_id: stableId(`${agentName}-trace`, rawSessionId, msgId),
+      span_id: stableId(`${agentName}-span`, rawSessionId, msgId),
       parent_span_id: null,
       timestamp: toIso(lastMs, lastMs),
       completed_at: toIso(msgMs, msgMs),
-      provider: 'gemini',
+      provider,
       route: `/v1beta/models/${model}:streamGenerateContent`,
       method: 'POST',
       metrics: {
@@ -850,7 +956,7 @@ export function exchangesFromGeminiSession(session, {
         ...(cost !== null ? { costEstimated: true } : {}),
         durationMs: Math.max(0, msgMs - lastMs),
       },
-      source: { kind: 'gemini', message_id: msgId },
+      source: { kind: agentName, message_id: msgId },
       request: {
         headers: null,
         bytes: null,
@@ -872,4 +978,104 @@ export function exchangesFromGeminiSession(session, {
   }
 
   return { exchanges, toolResults };
+}
+
+function exchangesFromAgyStreamEvents(events, {
+  sessionId: filedUnder = null,
+  sessionStartedAt = null,
+  agentName = 'agy',
+  provider = 'agy',
+} = {}) {
+  const initEvent = events.find((e) => e?.event === 'init');
+  const rawSessionId = initEvent?.conversation_id || events.find((e) => e?.step_update?.conversation_id)?.step_update?.conversation_id || 'agy-session';
+  const sessionId = filedUnder ?? rawSessionId;
+  const model = initEvent?.init?.model || 'gemini-2.5-pro';
+  const baseMs = Number.isFinite(Date.parse(sessionStartedAt ?? '')) ? Date.parse(sessionStartedAt) : Date.now() - 10_000;
+  const startedAt = sessionStartedAt ?? toIso(baseMs, baseMs);
+  const exchanges = [];
+  const toolResults = new Map();
+  const conversation = [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Antigravity CLI session' }] }];
+
+  const toolSteps = [];
+  let answerText = '';
+  let lastUsage = null;
+  let totalDurationSec = 0;
+
+  for (const ev of events) {
+    if (ev?.event === 'step_update' && ev.step_update) {
+      const su = ev.step_update;
+      if (su.state !== 'DONE') continue;
+      if (su.step_type === 'tool' && su.tool_info) toolSteps.push(su);
+      else if (su.step_type === 'agent_response' && typeof su.text_delta === 'string') {
+        answerText += su.text_delta;
+        if (su.usage) lastUsage = su.usage;
+        if (Number.isFinite(su.duration_seconds)) totalDurationSec += su.duration_seconds;
+      }
+    } else if (ev?.event === 'result' && ev.result) {
+      if (!answerText && typeof ev.result.response === 'string') answerText = ev.result.response;
+      if (!lastUsage && ev.result.usage) lastUsage = ev.result.usage;
+      if (!totalDurationSec && Number.isFinite(ev.result.duration_seconds)) totalDurationSec = ev.result.duration_seconds;
+    }
+  }
+
+  const output = [];
+  for (const [idx, step] of toolSteps.entries()) {
+    const info = step.tool_info;
+    const call = normalizeGeminiToolCall({
+      id: `${rawSessionId}-step-${step.step_index ?? idx}`,
+      name: info.name ?? step.tool_name,
+      args: info.parameters ?? {},
+    });
+    output.push(call);
+    const isError = Boolean(info.error);
+    const outText = isError ? (info.error.message || JSON.stringify(info.error)) : (typeof info.output === 'string' ? info.output : JSON.stringify(info.output ?? ''));
+    toolResults.set(call.call_id, {
+      type: 'function_call_output',
+      call_id: call.call_id,
+      name: call.name,
+      output: outText,
+      ...(isError ? { is_error: true } : {}),
+    });
+  }
+  if (answerText.trim()) {
+    output.push({ type: 'message', role: 'assistant', id: `${rawSessionId}-resp`, status: 'completed', content: [{ type: 'output_text', text: answerText.trim() }] });
+  }
+  const usage = lastUsage ? normalizeGeminiUsage({
+    input_tokens: num(lastUsage.input_tokens) ?? 0,
+    output_tokens: num(lastUsage.output_tokens) ?? 0,
+    ...(num(lastUsage.cache_read_tokens) !== null ? { cache_read_input_tokens: num(lastUsage.cache_read_tokens) } : {}),
+  }) : null;
+  const cost = estimateGeminiCost(model, usage);
+  const completedMs = baseMs + Math.round((totalDurationSec || 1) * 1000);
+  exchanges.push({
+    event_type: 'model.exchange',
+    session_id: sessionId,
+    session_started_at: startedAt,
+    agent_session_id: rawSessionId,
+    agent_name: agentName,
+    trace_id: stableId(`${agentName}-trace`, rawSessionId, '0'),
+    span_id: stableId(`${agentName}-span`, rawSessionId, '0'),
+    parent_span_id: null,
+    timestamp: toIso(baseMs, baseMs),
+    completed_at: toIso(completedMs, completedMs),
+    provider,
+    route: `/v1beta/models/${model}:streamGenerateContent`,
+    method: 'POST',
+    metrics: {
+      input: usage?.input_tokens ?? null,
+      output: usage?.output_tokens ?? null,
+      cost,
+      ...(cost !== null ? { costEstimated: true } : {}),
+      durationMs: Math.max(0, completedMs - baseMs),
+    },
+    source: { kind: agentName, stream_json: true },
+    request: { headers: null, bytes: null, sha256: null, payload: { model, input: conversation } },
+    response: { status: 200, headers: null, bytes: null, sha256: null, payload: { id: `${rawSessionId}-0`, model, status: 'completed', stop_reason: 'STOP', output, usage } },
+  });
+  return { exchanges, toolResults };
+}
+
+/** Converts a recorded Antigravity CLI (`agy`) session fixture into canonical `model.exchange` rows (`provider: 'agy'`, `agent_name: 'agy'`). */
+export function exchangesFromAgySession(session, options = {}) {
+  return exchangesFromGeminiSession(session, { agentName: 'agy', provider: 'agy', ...options });
 }

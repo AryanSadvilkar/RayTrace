@@ -62,7 +62,7 @@ it off or edit it.
 
 ## How RayTrace sandboxes
 
-RayTrace runs Claude Code, Codex, or Gemini CLI in that isolated copy, records what actually
+RayTrace runs Claude Code, Codex, Gemini CLI, or Antigravity CLI (`agy`) in that isolated copy, records what actually
 happened, and shows it in a dashboard.
 
 Each local sandbox is a Docker container under [gVisor](https://gvisor.dev),
@@ -100,7 +100,7 @@ raytrace open                               # run in another terminal to open th
 ```
 
 - The sandbox is named after the folder. Use `--name my-box` to choose the name.
-- Pass `--agent claude`, `--agent codex`, or `--agent gemini` to `sandbox create` (or `--claude`, `--codex`, `--gemini` on `raytrace connect`) to launch that agent directly, or leave them off for a plain shell where you run `claude`, `codex`, or `gemini` yourself. See [Gemini CLI setup & usage](docs/commands.md#gemini-cli-googlegemini-cli) for details.
+- Pass `--agent claude`, `--agent codex`, `--agent gemini`, or `--agent agy` to `sandbox create` (or `--claude`, `--codex`, `--gemini`, `--agy` on `raytrace connect`) to launch that agent directly, or leave them off for a plain shell where you run `claude`, `codex`, `gemini`, or `agy` yourself. See [Gemini CLI setup & usage](docs/commands.md#gemini-cli-googlegemini-cli) and [Antigravity CLI (`agy`) setup & usage](docs/commands.md#antigravity-cli-agy) for details.
 - `connect` prints a link to the dashboard showing only this sandbox's prompts.
   Run `raytrace open` to open the full local dashboard and sign your browser in.
   The dashboard is at `http://127.0.0.1:8797` by default. If you set
@@ -174,21 +174,22 @@ cloud, `raytrace upload logs --sandbox my-box` sends them to
 
 ### Inside the sandbox
 
-Claude Code, Codex, and Gemini CLI (`@google/gemini-cli`) are preinstalled. `--claude` starts Claude Code with
+Claude Code, Codex, Gemini CLI (`@google/gemini-cli`), and Antigravity CLI (`agy`) are preinstalled. `--claude` starts Claude Code with
 `--dangerously-skip-permissions`, `--codex` starts Codex with
-`--dangerously-bypass-approvals-and-sandbox`, and `--gemini` starts Gemini CLI with
-`--yolo` (plus managed `/etc/gemini-cli/settings.json`). The sandbox's own settings, which
-the agent can't change, make this the default too, so typing `claude`, `codex`, or
-`gemini` yourself works the same way. The sandbox is what keeps the agent
+`--dangerously-bypass-approvals-and-sandbox`, `--gemini` starts Gemini CLI with
+`--yolo` (plus managed `/etc/gemini-cli/settings.json`), and `--agy` starts Antigravity CLI with
+`--dangerously-skip-permissions` (plus sandbox `~/.gemini/config/hooks.json` guardrails). The sandbox's own settings, which
+the agent can't change, make this the default too, so typing `claude`, `codex`, `gemini`, or
+`agy` yourself works the same way. The sandbox is what keeps the agent
 contained, and every command is recorded.
 
 Files a project's owner restricts in the dashboard (**Initial scan**) can't be
-changed by the agent, whatever it tries. Sign in to Claude Code, Codex, or Gemini CLI (or set `GEMINI_API_KEY`) inside
+changed by the agent, whatever it tries. Sign in to Claude Code, Codex, Gemini CLI, or Antigravity CLI (or set `GEMINI_API_KEY`) inside
 the sandbox, as you would on your machine; the sign-in stays until you destroy
 it. Exiting the agent drops you into the sandbox's shell, and exiting that
 leaves the sandbox running. `raytrace connect` takes you back.
 
-Gemini CLI requests route through the RayTrace proxy/bridge (`GOOGLE_GEMINI_BASE_URL` / `GEMINI_API_BASE`) so prompts, model usage/cost, assistant answers, and normalized tool calls reach the dashboard alongside commands, file changes, and network connections. In local sandboxes, Codex's prompts don't reach the dashboard's **Prompts**
+Gemini CLI and Antigravity CLI (`agy`, when configured with `GEMINI_API_KEY` and `modelProvider: "gemini"`) route model requests through the RayTrace proxy/bridge (`GOOGLE_GEMINI_BASE_URL` / `GEMINI_API_BASE`) so prompts, model usage/cost, assistant answers, and normalized tool calls reach the dashboard alongside commands, file changes, and network connections. Google-account OAuth sign-in in `agy` bypasses `GOOGLE_GEMINI_BASE_URL` and talks directly to Google endpoints; gVisor still records every command, file change, and network connection in the sandbox. In local sandboxes, Codex's prompts don't reach the dashboard's **Prompts**
 page yet. Its commands, file changes and network connections are recorded.
 
 ---

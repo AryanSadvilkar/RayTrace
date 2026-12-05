@@ -38,23 +38,57 @@ export function providerConfig(env = process.env) {
     anthropic: env.RAYTACE_ANTHROPIC_UPSTREAM || 'https://api.anthropic.com',
     openrouter: (env.RAYTACE_OPENROUTER_UPSTREAM || 'https://openrouter.ai/api').replace(/\/$/, ''),
     gemini: (env.RAYTACE_GEMINI_UPSTREAM || 'https://generativelanguage.googleapis.com').replace(/\/$/, ''),
+    agy: (env.RAYTACE_AGY_UPSTREAM || env.RAYTACE_GEMINI_UPSTREAM || 'https://generativelanguage.googleapis.com').replace(/\/$/, ''),
   } };
+}
+
+const AGY_DISTINCTIVE_TOOLS = new Set([
+  'write_to_file', 'replace_file_content', 'multi_replace_file_content',
+  'view_file', 'find_by_name', 'command_status', 'send_command_input',
+  'read_url_content', 'ask_permission', 'invoke_subagent',
+]);
+
+function payloadHasAgyTools(payload) {
+  if (!payload || typeof payload !== 'object' || !Array.isArray(payload.tools)) return false;
+  for (const tool of payload.tools) {
+    if (Array.isArray(tool?.functionDeclarations)) {
+      if (tool.functionDeclarations.some((fn) => AGY_DISTINCTIVE_TOOLS.has(String(fn?.name ?? '').toLowerCase()))) return true;
+    }
+    const name = String(tool?.name ?? tool?.function?.name ?? '').toLowerCase();
+    if (AGY_DISTINCTIVE_TOOLS.has(name)) return true;
+  }
+  return false;
 }
 
 export function routeRequest(config, req, body) {
   const rawUrl = req.url || '';
   const routePath = rawUrl.split('?')[0];
-  const geminiPrefix = routePath.startsWith('/gemini/v1');
-  const upstreamUrlPath = geminiPrefix ? rawUrl.slice('/gemini'.length) : rawUrl;
-  const upstreamRoutePath = geminiPrefix ? routePath.slice('/gemini'.length) : routePath;
-  const gemini = geminiPrefix
-    || upstreamRoutePath.startsWith('/v1beta/')
-    || /^\/v1\/models\/[^/]+:(?:streamG|g)enerateContent$/.test(upstreamRoutePath)
-    || req.headers['x-raytace-upstream'] === 'gemini';
-  const anthropic = !gemini && (req.headers['anthropic-version'] || upstreamRoutePath.startsWith('/v1/messages'));
-  const provider = gemini ? 'gemini' : anthropic ? 'anthropic' : config.mode === 'openrouter' ? 'openrouter' : 'openai';
+  const agyPrefix = routePath.startsWith('/agy/v1');
+  const geminiPrefix = !agyPrefix && routePath.startsWith('/gemini/v1');
+  const stripLen = agyPrefix ? '/agy'.length : geminiPrefix ? '/gemini'.length : 0;
+  const upstreamUrlPath = stripLen ? rawUrl.slice(stripLen) : rawUrl;
+  const upstreamRoutePath = stripLen ? routePath.slice(stripLen) : routePath;
   let payload = null;
   try { payload = JSON.parse(body); } catch { /* Native non-JSON requests pass through. */ }
+  const agentHeader = String(req.headers['x-raytace-agent'] ?? '').toLowerCase();
+  const upstreamHeader = String(req.headers['x-raytace-upstream'] ?? '').toLowerCase();
+  const geminiEndpoint = agyPrefix
+    || geminiPrefix
+    || upstreamRoutePath.startsWith('/v1beta/')
+    || /^\/v1\/models\/[^/]+:(?:streamG|g)enerateContent$/.test(upstreamRoutePath)
+    || upstreamHeader === 'gemini'
+    || upstreamHeader === 'agy';
+  const isAgyAgent = agyPrefix
+    || upstreamHeader === 'agy'
+    || agentHeader === 'agy'
+    || agentHeader === 'antigravity'
+    || agentHeader === 'antigravity-cli'
+    || payloadHasAgyTools(payload);
+  const anthropic = !geminiEndpoint && (req.headers['anthropic-version'] || upstreamRoutePath.startsWith('/v1/messages'));
+  const provider = geminiEndpoint ? (isAgyAgent ? 'agy' : 'gemini')
+    : anthropic ? 'anthropic'
+    : config.mode === 'openrouter' ? 'openrouter'
+    : (isAgyAgent && !upstreamRoutePath.startsWith('/v1/responses') && !upstreamRoutePath.startsWith('/v1/chat/completions') ? 'agy' : 'openai');
   let headers = Object.fromEntries(Object.entries(req.headers).filter(([key]) =>
     !['host', 'content-length', 'connection'].includes(key) && !key.startsWith('x-raytace-')));
   if (provider === 'openrouter') {

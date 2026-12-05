@@ -13,7 +13,7 @@ const shortPath = (path) => path.trim().split('/').filter(Boolean).slice(-3).joi
 // did (file operations, or the underlying shell command) for human display.
 export function describeCall(argsRaw) {
   let script = String(argsRaw ?? '');
-  try { const parsed = JSON.parse(script); script = String(parsed.script ?? parsed.cmd ?? parsed.command ?? parsed.input ?? script); } catch { /* raw string args */ }
+  try { const parsed = JSON.parse(script); script = String(parsed.script ?? parsed.cmd ?? parsed.command ?? parsed.CommandLine ?? parsed.input ?? script); } catch { /* raw string args */ }
   if (/apply_patch|\*\*\* Begin Patch/.test(script)) {
     const verbs = { Add: 'created', Update: 'edited', Delete: 'deleted' };
     const ops = [...script.matchAll(/\*{3} (Add|Update|Delete) File: ?([^\n"\\]+)/g)].map(([, verb, path]) => `${verbs[verb]} ${shortPath(path)}`);
@@ -34,7 +34,7 @@ export function proposedCommand(argsRaw, name) {
   if (native) return clip(native.text, 200);
   let args = argsRaw;
   if (typeof args === 'string') { try { args = JSON.parse(args); } catch { /* raw string args */ } }
-  const value = args && typeof args === 'object' && !Array.isArray(args) ? (args.cmd ?? args.command ?? args.script) : args;
+  const value = args && typeof args === 'object' && !Array.isArray(args) ? (args.cmd ?? args.command ?? args.CommandLine ?? args.command_line ?? args.script) : args;
   if (Array.isArray(value)) {
     const parts = value.map(String);
     const wrapped = /(^|\/)(ba|z)?sh$/.test(parts[0] || '') && /^-\w*c$/.test(parts[1] || '');
@@ -42,8 +42,8 @@ export function proposedCommand(argsRaw, name) {
     if (text) return clip(text, 200);
   }
   if (typeof value === 'string' && value.trim() && !/\*\*\* Begin Patch|apply_patch/.test(value)) return clip(value.trim(), 200);
-  if (args && typeof args === 'object' && /^(?:WebFetch|WebSearch|web_fetch|google_web_search|web_search)$/i.test(String(name ?? ''))) {
-    const target = [args.url, args.query, args.search_query, args.prompt].find((v) => typeof v === 'string' && v.trim());
+  if (args && typeof args === 'object' && /^(?:WebFetch|WebSearch|web_fetch|google_web_search|web_search|read_url_content|search_web)$/i.test(String(name ?? ''))) {
+    const target = [args.url, args.Url, args.query, args.Query, args.search_query, args.prompt].find((v) => typeof v === 'string' && v.trim());
     if (target) return clip(target.trim(), 200);
   }
   return describeCall(typeof argsRaw === 'string' ? argsRaw : JSON.stringify(argsRaw ?? ''));

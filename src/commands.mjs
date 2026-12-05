@@ -340,6 +340,13 @@ export async function gemini(args) {
   await new Promise((done) => child.on('exit', (code, signal) => { process.exitCode = code ?? (signal ? 1 : 0); done(); }));
 }
 
+export async function agy(args) {
+  const config = readConfig();
+  if (!(await healthy(portOf(config)))) await startCommand();
+  const child = spawn(process.execPath, [paths.agy, ...args], { stdio: 'inherit', env: proxyEnv(config) });
+  await new Promise((done) => child.on('exit', (code, signal) => { process.exitCode = code ?? (signal ? 1 : 0); done(); }));
+}
+
 // ------------------------------------------------------------------ hook
 
 /** Called by Claude Code on each hook event; must stay fast and silent. */

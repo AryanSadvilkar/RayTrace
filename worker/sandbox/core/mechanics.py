@@ -43,6 +43,8 @@ AUTH_ALLOWLIST = (
     '.gemini/google_accounts.json',
     '.gemini/settings.json',
     '.gemini/.env',
+    '.gemini/antigravity-cli/settings.json',
+    '.gemini/antigravity/antigravity_state.pbtxt',
 )
 # Separate internal-only opt-in (copy_sandbox_token=True) so Playground replays
 # attribute transcripts back to their parent; never part of AUTH_ALLOWLIST.
@@ -179,7 +181,8 @@ def stage_archive(sid):
 # What `shell --agent` starts: the agent's name and its command line.
 AGENTS = {'claude': ('Claude Code', 'claude --dangerously-skip-permissions'),
           'codex': ('Codex', 'codex --dangerously-bypass-approvals-and-sandbox'),
-          'gemini': ('Gemini CLI', 'gemini --yolo')}
+          'gemini': ('Gemini CLI', 'gemini --yolo'),
+          'agy': ('Antigravity CLI', 'agy --dangerously-skip-permissions')}
 CODEX_MANAGED = b'approval_policy = "never"\nsandbox_mode = "danger-full-access"\n'
 GEMINI_MANAGED = (json.dumps({
     'general': {'disableAutoUpdate': True},
@@ -203,17 +206,17 @@ import { resolve } from 'node:path';
 let input;
 try { input = JSON.parse(readFileSync(0, 'utf8')); } catch { process.exit(0); }
 
-const workspace = process.env.RAYTRACE_WORKSPACE || '/workspace';
+const workspace = (process.env.RAYTRACE_WORKSPACE || '/workspace').replace(/\\\\+/g, '/').replace(/[/]+$/, '');
 const inside = (named) => {
   if (typeof named !== 'string' || !named) return null;
-  const path = resolve(input.cwd || workspace, named);
+  const path = resolve(input.cwd || workspace, named).replace(/\\\\+/g, '/');
   return path.startsWith(workspace + '/') ? path.slice(workspace.length + 1) : null;
 };
 
 let restricted = [];
 let blocked = [];
 try {
-  const lists = JSON.parse(readFileSync('/opt/raytace-claude/guardrails.json', 'utf8'));
+  const lists = JSON.parse(readFileSync(process.env.RAYTRACE_GUARDRAILS_FILE || '/opt/raytace-claude/guardrails.json', 'utf8'));
   if (Array.isArray(lists.restricted)) restricted = lists.restricted.filter((f) => typeof f === 'string' && f);
   if (Array.isArray(lists.blocked)) blocked = lists.blocked.filter((f) => typeof f === 'string' && f);
 } catch {}
@@ -261,18 +264,19 @@ if (isShellTool && typeof args.command === 'string' && blocked.length) {
 
 process.stdout.write(JSON.stringify({ decision: 'allow' }));
 """
-GEMINI_RELAY = b"""#!/usr/bin/env node
-import { createServer } from 'node:http';
-import { readFileSync } from 'node:fs';
+def _relay_script(agent, port, label):
+    return (f"""#!/usr/bin/env node
+import {{ createServer }} from 'node:http';
+import {{ readFileSync }} from 'node:fs';
 
 const broker = (process.env.RAYTRACE_BROKER || 'http://192.168.5.2:8799').replace(/\\/+$/, '');
 const sessionId = process.env.RAYTRACE_SESSION || '';
 const startedAt = new Date().toISOString();
 const tokenPath = (process.env.HOME || '/home/node') + '/.raytace/sandbox-token';
-const readToken = () => { try { return readFileSync(tokenPath, 'utf8').trim(); } catch { return ''; } };
+const readToken = () => {{ try {{ return readFileSync(tokenPath, 'utf8').trim(); }} catch {{ return ''; }} }};
 
-const server = createServer(async (req, res) => {
-  try {
+const server = createServer(async (req, res) => {{
+  try {{
     const chunks = [];
     for await (const part of req) chunks.push(part);
     const body = chunks.length ? Buffer.concat(chunks) : undefined;
@@ -281,28 +285,159 @@ const server = createServer(async (req, res) => {
     if (token) headers['x-raytace-sandbox-token'] = token;
     if (sessionId) headers['x-raytace-session-id'] = sessionId;
     headers['x-raytace-session-started-at'] = startedAt;
-    headers['x-raytace-agent'] = 'gemini';
-    const upstream = await fetch(`${broker}${req.url}`, {
+    headers['x-raytace-agent'] = {json.dumps(agent)};
+    const upstream = await fetch(`${{broker}}${{req.url}}`, {{
       method: req.method,
       headers,
       body: ['GET', 'HEAD'].includes(req.method || '') ? undefined : body,
       duplex: 'half',
-    });
+    }});
     const outHeaders = Object.fromEntries(upstream.headers);
     delete outHeaders['content-encoding'];
     delete outHeaders['transfer-encoding'];
     res.writeHead(upstream.status, outHeaders);
-    if (!upstream.body) { res.end(); return; }
+    if (!upstream.body) {{ res.end(); return; }}
     for await (const chunk of upstream.body) res.write(chunk);
     res.end();
-  } catch (err) {
-    if (!res.headersSent) res.writeHead(502, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ error: `RayTrace Gemini relay error: ${err.message}` }));
-  }
-});
+  }} catch (err) {{
+    if (!res.headersSent) res.writeHead(502, {{ 'content-type': 'application/json' }});
+    res.end(JSON.stringify({{ error: `RayTrace {label} relay error: ${{err.message}}` }}));
+  }}
+}});
 
-server.on('error', (err) => { if (err.code === 'EADDRINUSE') process.exit(0); console.error(err); process.exit(1); });
-server.listen(18797, '127.0.0.1');
+server.on('error', (err) => {{ if (err.code === 'EADDRINUSE') process.exit(0); console.error(err); process.exit(1); }});
+server.listen({port}, '127.0.0.1');
+""").encode()
+
+
+GEMINI_RELAY = _relay_script('gemini', 18797, 'Gemini')
+AGY_RELAY = _relay_script('agy', 18798, 'Antigravity')
+
+AGY_HOOKS_CONFIG = (json.dumps({
+    'raytrace-guardrails': {
+        'PreToolUse': [{
+            'matcher': 'run_command|view_file|view_file_outline|view_code_item|write_to_file|replace_file_content|multi_replace_file_content|read_file|write_file|edit_file|replace|run_shell_command|shell',
+            'hooks': [{'type': 'command', 'command': 'node /opt/raytace-agy/hook.mjs', 'timeout': 5}],
+        }],
+        'PostToolUse': [{
+            'matcher': 'view_file|view_file_outline|view_code_item|write_to_file|replace_file_content|multi_replace_file_content|read_file|write_file|edit_file|replace',
+            'hooks': [{'type': 'command', 'command': 'node /opt/raytace-agy/hook.mjs', 'timeout': 5}],
+        }],
+    },
+}, indent=2) + '\n').encode()
+
+AGY_HOOK = b"""#!/usr/bin/env node
+import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { resolve } from 'node:path';
+
+let input;
+try { input = JSON.parse(readFileSync(0, 'utf8')); } catch { process.exit(0); }
+
+const workspace = (process.env.RAYTRACE_WORKSPACE || '/workspace').replace(/\\\\+/g, '/').replace(/[/]+$/, '');
+const inside = (named) => {
+  if (typeof named !== 'string' || !named) return null;
+  const path = resolve(input.cwd || workspace, named).replace(/\\\\+/g, '/');
+  return path.startsWith(workspace + '/') ? path.slice(workspace.length + 1) : null;
+};
+
+let restricted = [];
+let blocked = [];
+try {
+  const lists = JSON.parse(readFileSync(process.env.RAYTRACE_GUARDRAILS_FILE || '/opt/raytace-claude/guardrails.json', 'utf8'));
+  if (Array.isArray(lists.restricted)) restricted = lists.restricted.filter((f) => typeof f === 'string' && f);
+  if (Array.isArray(lists.blocked)) blocked = lists.blocked.filter((f) => typeof f === 'string' && f);
+} catch {}
+
+const toolCall = input.toolCall && typeof input.toolCall === 'object' ? input.toolCall : {};
+const tool = String(toolCall.name || input.tool_name || '');
+const args = (toolCall.args && typeof toolCall.args === 'object' ? toolCall.args
+  : input.tool_input && typeof input.tool_input === 'object' ? input.tool_input : {});
+const callId = typeof toolCall.id === 'string' ? toolCall.id
+  : (typeof input.call_id === 'string' ? input.call_id : (typeof input.tool_use_id === 'string' ? input.tool_use_id : ''));
+const named = args.TargetFile ?? args.AbsolutePath ?? args.File ?? args.file_path ?? args.absolute_path ?? args.path;
+const commandLine = args.CommandLine ?? args.command ?? args.cmd;
+const isWriteTool = /^(?:write_to_file|replace_file_content|multi_replace_file_content|write_file|edit_file|replace)$/i.test(tool);
+const isShellTool = /^(?:run_command|run_shell_command|shell)$/i.test(tool);
+const eventName = String(input.hookEventName || input.hook_event_name || '');
+const isAfter = eventName === 'PostToolUse' || eventName === 'AfterTool';
+
+if (isAfter) {
+  const path = inside(named);
+  if (path && /^[A-Za-z0-9_-]{1,128}$/.test(callId)) {
+    try { execFileSync('/bin/true', ['raytrace-tool', 'end', tool, path], { env: { ...process.env, RAYTRACE_CALL_ID: callId }, stdio: 'ignore', timeout: 2000 }); } catch {}
+  }
+  process.stdout.write('{}');
+  process.exit(0);
+}
+
+if (!isShellTool && typeof named === 'string') {
+  const path = inside(named);
+  if (path && isWriteTool && restricted.includes(path)) {
+    process.stdout.write(JSON.stringify({
+      decision: 'deny',
+      reason: `RayTrace: ${path} is restricted by this project's owner and cannot be changed.`,
+    }));
+    process.exit(0);
+  }
+  if (path && /^[A-Za-z0-9_-]{1,128}$/.test(callId)) {
+    try { execFileSync('/bin/true', ['raytrace-tool', 'begin', tool, path], { env: { ...process.env, RAYTRACE_CALL_ID: callId }, stdio: 'ignore', timeout: 2000 }); } catch {}
+  }
+}
+
+if (isShellTool && typeof commandLine === 'string' && blocked.length) {
+  const firstWord = commandLine.trim().split(/\\s+/)[0]?.split('/').pop();
+  if (firstWord && blocked.includes(firstWord)) {
+    process.stdout.write(JSON.stringify({
+      decision: 'deny',
+      reason: `RayTrace: ${firstWord} is blocked by this project's owner and cannot be run.`,
+    }));
+    process.exit(0);
+  }
+}
+
+process.stdout.write(JSON.stringify({ decision: 'allow' }));
+"""
+
+AGY_SETTINGS_SYNC = b"""#!/usr/bin/env node
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+const home = process.env.HOME || '/home/node';
+const configDir = join(home, '.gemini', 'config');
+const cliDir = join(home, '.gemini', 'antigravity-cli');
+mkdirSync(configDir, { recursive: true, mode: 0o700 });
+mkdirSync(cliDir, { recursive: true, mode: 0o700 });
+
+try {
+  const managedHooks = JSON.parse(readFileSync('/opt/raytace-agy/hooks.json', 'utf8'));
+  const hooksPath = join(configDir, 'hooks.json');
+  let existingHooks = {};
+  try { existingHooks = JSON.parse(readFileSync(hooksPath, 'utf8')); } catch {}
+  if (!existingHooks || typeof existingHooks !== 'object' || Array.isArray(existingHooks)) existingHooks = {};
+  writeFileSync(hooksPath, JSON.stringify({ ...existingHooks, ...managedHooks }, null, 2) + '\\n', { mode: 0o600 });
+} catch {}
+
+try {
+  const settingsPath = join(cliDir, 'settings.json');
+  let settings = {};
+  try { settings = JSON.parse(readFileSync(settingsPath, 'utf8')); } catch {}
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) settings = {};
+  const next = {
+    ...settings,
+    toolPermission: 'always-proceed',
+    agentMode: settings.agentMode || 'accept-edits',
+    enableTerminalSandbox: false,
+  };
+  const hasApiKey = Boolean((process.env.GEMINI_API_KEY || process.env.AGY_API_KEY || process.env.ANTIGRAVITY_API_KEY || '').trim());
+  const useAdc = String(process.env.AGY_ADC_AUTH || '').toLowerCase() === 'true';
+  if (hasApiKey && !useAdc) {
+    next.modelProvider = 'gemini';
+  } else if (next.modelProvider === 'gemini') {
+    delete next.modelProvider;
+  }
+  writeFileSync(settingsPath, JSON.stringify(next, null, 2) + '\\n', { mode: 0o600 });
+} catch {}
 """
 
 def install_claude_hooks(container, hook):
@@ -327,12 +462,16 @@ def install_claude_hooks(container, hook):
     # Needs the container running. Files an older install left node-owned
     # are emptied by node, then their directories removed by root.
     subprocess.run(['docker', 'exec', '-u', '1000', container, 'sh', '-c',
-        'rm -rf /opt/raytace-claude/* /etc/claude-code/* /etc/codex/* /etc/gemini-cli/* /opt/raytace-gemini/*'], stderr=subprocess.DEVNULL)
+        'rm -rf /opt/raytace-claude/* /etc/claude-code/* /etc/codex/* /etc/gemini-cli/* /opt/raytace-gemini/* /opt/raytace-agy/*'], stderr=subprocess.DEVNULL)
     for path, content in (('/opt/raytace-claude/hook.mjs', hook), ('/etc/claude-code/managed-settings.json', settings),
                           ('/etc/codex/managed_config.toml', CODEX_MANAGED),
                           ('/etc/gemini-cli/settings.json', GEMINI_MANAGED),
                           ('/opt/raytace-gemini/hook.mjs', GEMINI_HOOK),
-                          ('/opt/raytace-gemini/relay.mjs', GEMINI_RELAY)):
+                          ('/opt/raytace-gemini/relay.mjs', GEMINI_RELAY),
+                          ('/opt/raytace-agy/hooks.json', AGY_HOOKS_CONFIG),
+                          ('/opt/raytace-agy/hook.mjs', AGY_HOOK),
+                          ('/opt/raytace-agy/sync-settings.mjs', AGY_SETTINGS_SYNC),
+                          ('/opt/raytace-agy/relay.mjs', AGY_RELAY)):
         write_as_root(container, path, content)
 
 def write_as_root(container, path, content):
@@ -1241,13 +1380,21 @@ def shell(sid, agent=None, env_file=None):
     that agent first, without approval prompts. With `env_file`, passes that
     host file to `docker exec --env-file` for this session only. Returns the
     shell's exit code. Exiting never stops or removes the sandbox."""
+    relay_port = '18798' if agent == 'agy' else '18797'
     line = (
         'if [ -f /home/node/.raytace-codex/config.toml ]; then export CODEX_HOME=/home/node/.raytace-codex; fi; '
         'if [ -f /etc/gemini-cli/settings.json ]; then export GEMINI_CLI_SYSTEM_SETTINGS_PATH=/etc/gemini-cli/settings.json; fi; '
-        'if [ -z "${RAYTRACE_MODEL:-}" ] && [ -f /opt/raytace-gemini/relay.mjs ] && [ -f /home/node/.raytace/sandbox-token ]; then '
-        'node /opt/raytace-gemini/relay.mjs >/dev/null 2>&1 & '
-        'export GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:18797; '
-        'export GEMINI_API_BASE=http://127.0.0.1:18797; '
+        'export AGY_CLI_DISABLE_AUTO_UPDATE=true; '
+        'if [ -z "${GEMINI_API_KEY:-}" ]; then '
+        'if [ -n "${AGY_API_KEY:-}" ]; then export GEMINI_API_KEY="$AGY_API_KEY"; '
+        'elif [ -n "${ANTIGRAVITY_API_KEY:-}" ]; then export GEMINI_API_KEY="$ANTIGRAVITY_API_KEY"; fi; '
+        'fi; '
+        'if [ -f /opt/raytace-agy/sync-settings.mjs ]; then node /opt/raytace-agy/sync-settings.mjs >/dev/null 2>&1 || true; fi; '
+        'if [ -z "${RAYTRACE_MODEL:-}" ] && [ -f /home/node/.raytace/sandbox-token ]; then '
+        'if [ -f /opt/raytace-gemini/relay.mjs ]; then node /opt/raytace-gemini/relay.mjs >/dev/null 2>&1 & fi; '
+        'if [ -f /opt/raytace-agy/relay.mjs ]; then node /opt/raytace-agy/relay.mjs >/dev/null 2>&1 & fi; '
+        f'export GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:{relay_port}; '
+        f'export GEMINI_API_BASE=http://127.0.0.1:{relay_port}; '
         'fi; '
     )
     if agent:

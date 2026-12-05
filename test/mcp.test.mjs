@@ -258,7 +258,7 @@ test('MCP: strings and enums are checked against their schema', async (t) => {
   assert.match(badId.result.content[0].text, /id is not in the expected format/);
 
   const badAgent = await callTool(mcp, 22, 'connect_sandbox', { id: 'some-sandbox', agent: 'invalid-agent' });
-  assert.match(badAgent.result.content[0].text, /agent must be one of: claude, codex, gemini, none\./);
+  assert.match(badAgent.result.content[0].text, /agent must be one of: claude, codex, gemini, agy, none\./);
 });
 
 test('MCP: every problem is reported at once', async (t) => {

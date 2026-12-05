@@ -114,16 +114,21 @@ export function omitToolChunkIds(value) {
 const FILE_TOOLS = {
   Read: 'read', NotebookRead: 'read', Write: 'wrote', Edit: 'wrote', MultiEdit: 'wrote', NotebookEdit: 'wrote',
   apply_patch: 'wrote', Glob: 'listed', LS: 'listed', Grep: 'listed',
-  // Gemini CLI native names
-  read_file: 'read', read_many_files: 'read', write_file: 'wrote', edit_file: 'wrote', replace: 'wrote',
-  glob: 'listed', list_directory: 'listed', list_dir: 'listed', ls: 'listed',
+  // Gemini CLI & Antigravity CLI (agy) native names
+  read_file: 'read', read_many_files: 'read', view_file: 'read', view_file_outline: 'read', view_code_item: 'read',
+  write_file: 'wrote', write_to_file: 'wrote', edit_file: 'wrote', replace: 'wrote', replace_file_content: 'wrote', multi_replace_file_content: 'wrote',
+  glob: 'listed', find_by_name: 'listed', list_directory: 'listed', list_dir: 'listed', ls: 'listed',
   grep: 'listed', search_file_content: 'listed', grep_search: 'listed',
 };
 // Others that run inside the agent too; so does every MCP tool (mcp__server__tool).
 const AGENT_TOOLS = new Set([
-  'TodoWrite', 'TodoRead', 'WebFetch', 'WebSearch', 'Task', 'Agent', 'Skill', 'ToolSearch', 'AskUserQuestion', 'ExitPlanMode', 'EnterPlanMode',
+  'TodoWrite', 'TodoRead', 'WebFetch', 'WebSearch', 'Task', 'Agent', 'Skill', 'ToolSearch', 'AskUserQuestion', 'ExitPlanMode', 'EnterPlanMode', 'BashOutput',
   'update_plan', 'view_image', 'web_search',
   'web_fetch', 'google_web_search', 'write_todos', 'todo_write', 'save_memory',
+  'read_url_content', 'view_content_chunk', 'search_web', 'ask_permission', 'ask_question',
+  'update_focus', 'update_steps', 'task_boundary', 'notify_user', 'invoke_subagent', 'send_message',
+  'define_subagent', 'manage_subagents', 'run_workflow', 'schedule', 'manage_task',
+  'command_status', 'send_command_input', 'read_terminal', 'browser_subagent',
 ]);
 
 function toolArgs(argsRaw) {
@@ -143,17 +148,20 @@ export function nativeFileOperation(name, argsRaw) {
   if (!Object.hasOwn(FILE_TOOLS, name)) return null;
   const args = toolArgs(argsRaw) ?? {};
   const path = [
-    args.file_path, args.absolute_path, args.filePath, args.dir_path, args.directory, args.notebook_path, args.path,
+    args.file_path, args.absolute_path, args.AbsolutePath, args.TargetFile, args.File, args.filePath,
+    args.dir_path, args.DirectoryPath, args.SearchPath, args.SearchDirectory, args.directory, args.notebook_path, args.path,
     ...(Array.isArray(args.paths) ? args.paths : []),
   ].find((value) => typeof value === 'string' && value);
   const isGrep = /^(?:Grep|grep|search_file_content|grep_search)$/.test(name);
-  const isGlob = /^(?:Glob|glob)$/.test(name);
-  const isRead = /^(?:Read|read|read_file|read_many_files)$/.test(name);
+  const isGlob = /^(?:Glob|glob|find_by_name)$/.test(name);
+  const isRead = /^(?:Read|read|read_file|read_many_files|view_file|view_file_outline|view_code_item)$/.test(name);
   // A search that prints matching lines puts file contents in context.
   const op = isGrep && args.output_mode === 'content' ? 'read' : FILE_TOOLS[name];
-  const pattern = typeof args.pattern === 'string' ? args.pattern : (typeof args.query === 'string' ? args.query : null);
+  const pattern = [args.pattern, args.Pattern, args.query, args.Query].find((v) => typeof v === 'string');
   if (!path && !pattern) return null;
-  const offset = Number.isFinite(args.offset) ? args.offset : (Number.isFinite(args.start_line) ? args.start_line : null);
+  const offset = Number.isFinite(args.offset) ? args.offset
+    : Number.isFinite(args.start_line) ? args.start_line
+    : Number.isFinite(args.StartLine) ? args.StartLine : null;
   const range = isRead && offset !== null ? `, from line ${offset}` : '';
   return { op, path: path ?? '.',
     text: isGrep ? `"${pattern ?? ''}" in ${path ?? '.'}` : isGlob ? `${pattern ?? '*'}${path ? ` in ${path}` : ''}` : `${path}${range}` };

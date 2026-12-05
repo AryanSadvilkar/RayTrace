@@ -255,7 +255,7 @@ export async function readTraces(db, {
     const isSandboxTrace = /^rt[pf]-[a-f0-9]{32}$/.test(trace.sandboxId || '');
     const policyWorkspaceRoot = activeWorkspaceRoot ?? (isSandboxTrace ? '/workspace' : (projectRoot ?? process.cwd()));
     const policyHomeDir = activeHomeDir ?? (isSandboxTrace ? '/home/node' : undefined);
-    const FILE_WRITERS = /^(?:Write|Edit|MultiEdit|NotebookEdit|apply_patch|write_file|edit_file|replace)$/i;
+    const FILE_WRITERS = /^(?:Write|Edit|MultiEdit|NotebookEdit|apply_patch|write_file|write_to_file|edit_file|replace|replace_file_content|multi_replace_file_content)$/i;
     const factVerification = (origin, real) => {
       if (real && real.outcome !== 'not_executed') {
         return {

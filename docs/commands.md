@@ -47,7 +47,7 @@ Create, derive, inspect, and manage isolated gVisor sandboxes locally (`--local`
 ```sh
 # From the current Git repository (cloud or local)
 raytrace sandbox create [--local] [--name <name>] [--size small|medium|large] \
-  [--agent claude|codex|gemini] [--env-profile <name>] [--connect [--repo owner/name]] [--yes]
+  [--agent claude|codex|gemini|agy] [--env-profile <name>] [--connect [--repo owner/name]] [--yes]
 
 # From a published org Master Sandbox (cloud; works with a repo or --empty)
 raytrace sandbox create --from-master <master> [--empty] [--name <name>] \
@@ -82,7 +82,7 @@ raytrace sandbox create --from <parent-id> [--local] [--name <name>] \
 
 | Command | Description |
 |---|---|
-| `raytrace connect [id] [--local] [--claude \| --codex \| --gemini] [--agent <name>]` | Open an interactive shell in a sandbox (alias: `raytrace sandbox shell [id]`). `--claude`, `--codex`, or `--gemini` (or `--agent gemini`) launches that agent directly. |
+| `raytrace connect [id] [--local] [--claude \| --codex \| --gemini \| --agy] [--agent <name>]` | Open an interactive shell in a sandbox (alias: `raytrace sandbox shell [id]`). `--claude`, `--codex`, `--gemini`, or `--agy` (or `--agent agy`) launches that agent directly. |
 | `raytrace sandbox list [--local]` | List live sandboxes with status, size, master, env profile, and parent lineage. |
 | `raytrace sandbox start [id] [--size small\|medium\|large]` | Start a stopped or archived sandbox (optionally resizing on cloud). |
 | `raytrace sandbox stop [id]` | Stop a running sandbox while keeping its files. |
@@ -144,6 +144,7 @@ Org-scoped secrets encrypted at rest (AES-256-GCM), injected **at exec time only
 | `raytrace mcp` | Run the stdio MCP server for Claude Code, Cursor, VS Code, or Codex (`npx -y @raytrace-cli/cli@latest mcp`). |
 | `raytrace codex [args...]` | Launch Codex routed through your local RayTrace proxy. |
 | `raytrace gemini [args...]` | Launch Gemini CLI (`@google/gemini-cli`) routed through your local RayTrace proxy. |
+| `raytrace agy [args...]` | Launch Antigravity CLI (`agy`) routed through your local RayTrace proxy. |
 | `raytrace key` | Show configured optional dashboard AI keys (`openrouter`, `typesafe`, `local`). |
 | `raytrace key openrouter [--remove]` | Set or remove your OpenRouter key (summaries, recaps, Chain of thought proposals). |
 | `raytrace key typesafe [--remove]` | Set or remove your TypeSafe (Jev) key (Chain of thought probability ranking and command severity). |
@@ -169,3 +170,24 @@ Run Gemini CLI inside an isolated RayTrace sandbox or directly on your host with
    ```
    Starts the local RayTrace proxy if needed and sets `GOOGLE_GEMINI_BASE_URL`, `GEMINI_API_BASE`, `RAYTRACE_PROXY_URL`, and session headers (`x-raytace-session-id`, `x-raytace-session-started-at`, `x-raytace-agent: gemini`) while forwarding `/v1beta/models/*:generateContent` and `:streamGenerateContent` requests upstream to Google's Generative Language API.
 4. **Tool-call normalization & attribution:** Built-in Gemini CLI tools (`run_shell_command` / `shell`, `read_file`, `write_file`, `edit_file` / `replace`, `list_directory`, `glob`, `grep` / `search_file_content`, `web_fetch`, `google_web_search`) map to RayTrace's canonical tool-call shape (`Bash`, `Read`, `Write`, `Edit`, `LS`, `Glob`, `Grep`, `WebFetch`, `WebSearch`) for runtime attribution, file-access policy checks, call assessment, dashboard **Prompts**, `raytrace export`, and `raytrace report`.
+
+### Antigravity CLI (`agy`)
+
+Run Google Antigravity CLI (`agy`) inside an isolated RayTrace sandbox or directly on your host:
+
+1. **API-key proxy routing vs. Google account sign-in:**
+   - **API-key mode (routed through RayTrace proxy):** `agy` routes model calls through `GOOGLE_GEMINI_BASE_URL` (`/v1beta/models/*:generateContent` and `:streamGenerateContent`) only when `GEMINI_API_KEY` is exported **and** `~/.gemini/antigravity-cli/settings.json` has `"modelProvider": "gemini"`:
+     ```sh
+     export GEMINI_API_KEY="your-gemini-api-key"
+     # In ~/.gemini/antigravity-cli/settings.json: { "modelProvider": "gemini" }
+     raytrace agy [args...]
+     ```
+     Inside a sandbox, if `GEMINI_API_KEY` (or `AGY_API_KEY` / `ANTIGRAVITY_API_KEY`) is set and `AGY_ADC_AUTH` is not `true`, RayTrace automatically sets `"modelProvider": "gemini"` in `~/.gemini/antigravity-cli/settings.json` and points `GOOGLE_GEMINI_BASE_URL` / `GEMINI_API_BASE` at the sandbox relay (`127.0.0.1:18798`), recording exchanges with `provider=agy` and never storing API keys or tokens.
+   - **Google-account OAuth / ADC mode:** When `modelProvider` is unset (or `AGY_ADC_AUTH=true` with `GOOGLE_APPLICATION_CREDENTIALS`), `agy` authenticates via Google OAuth or Application Default Credentials and talks directly to Google's Antigravity / Vertex endpoints, bypassing `GOOGLE_GEMINI_BASE_URL`. Inside a RayTrace sandbox, gVisor still records every command, file change, and network connection independently of model proxy capture.
+2. **Sandbox usage & hooks:**
+   ```sh
+   raytrace sandbox create --agent agy       # add --local for a local Lima VM sandbox
+   raytrace connect my-box --agy            # or: raytrace connect my-box --agent agy
+   ```
+   The sandbox image installs the pinned compiled `agy` binary (`/usr/local/bin/agy`) with `AGY_CLI_DISABLE_AUTO_UPDATE=true`, launches `agy --dangerously-skip-permissions`, and wires `PreToolUse` / `PostToolUse` guardrail hooks in `~/.gemini/config/hooks.json` (`/opt/raytace-agy/hook.mjs`) to enforce restricted files and blocked commands.
+3. **Tool-call normalization & attribution:** Antigravity tools (`run_command`, `view_file`, `view_file_outline`, `write_to_file`, `replace_file_content`, `multi_replace_file_content`, `list_dir`, `find_by_name`, `grep_search`, `read_url_content`, `search_web`, `command_status`, `ask_permission`, `invoke_subagent`) and PascalCase parameters (`CommandLine`, `TargetFile`, `AbsolutePath`, `DirectoryPath`, `SearchPath`) map to RayTrace's canonical tool-call shape (`Bash`, `Read`, `Write`, `Edit`, `LS`, `Glob`, `Grep`, `WebFetch`, `WebSearch`, `BashOutput`, `AskUserQuestion`, `Agent`) for runtime attribution and reporting.

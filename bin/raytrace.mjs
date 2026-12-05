@@ -27,7 +27,7 @@ Get started in the cloud:
   1. raytrace auth login             sign in, or create your account, in the browser
   2. raytrace sandbox create         from a Git repository: upload it to a new sandbox
   3. raytrace connect <sandbox-id> --claude
-                                     a terminal in it, with Claude Code running (--codex, --gemini)
+                                     a terminal in it, with Claude Code running (--codex, --gemini, --agy)
 
 Authentication:
   raytrace auth login|status|logout         your RayTrace sign-in
@@ -41,7 +41,7 @@ Models and spend:
 
 Sandboxes (cloud or --local):
   raytrace sandbox create [--local] [--name <name>] [--size small|medium|large]
-      [--agent claude|codex|gemini] [--env-profile <name>] [--connect [--repo owner/name]] [--yes]
+      [--agent claude|codex|gemini|agy] [--env-profile <name>] [--connect [--repo owner/name]] [--yes]
       [--model <id> [--model-policy pinned|catalog] [--max-model-spend 25|none]]
                                             create a sandbox from the current Git repository
                                             (--model: its agents run on RayTrace's models, billed
@@ -56,9 +56,9 @@ Sandboxes (cloud or --local):
                                             create a child sandbox from a parent (--inherit is an
                                             exact comma-separated set: workspace, env, secrets,
                                             auth, or none; defaults to workspace,env)
-  raytrace connect [id] [--local] [--claude|--codex|--gemini] [--agent <name>]
+  raytrace connect [id] [--local] [--claude|--codex|--gemini|--agy] [--agent <name>]
                                             open a shell (alias: raytrace sandbox shell [id]);
-                                            --claude, --codex, or --gemini launches that agent directly
+                                            --claude, --codex, --gemini, or --agy launches that agent directly
   raytrace sandbox list [--local]           list live sandboxes with status, master, env & lineage
   raytrace sandbox start [id] [--size small|medium|large]
                                             start a stopped or archived sandbox (optionally resize)
@@ -109,6 +109,7 @@ Use from your editor's agent (VS Code, Cursor, Claude Code, Codex, Gemini CLI, a
   raytrace mcp                              MCP server on stdio (npx -y @raytrace-cli/cli@latest mcp)
   raytrace codex [args...]                  launch Codex routed through your local RayTrace proxy
   raytrace gemini [args...]                 launch Gemini CLI routed through your local RayTrace proxy
+  raytrace agy [args...]                    launch Antigravity CLI routed through your local RayTrace proxy
 
 Traces, sharing & PR reports:
   raytrace upload logs [--sandbox <name>] [--dry-run] [--yes]
@@ -194,9 +195,10 @@ if (command === '--code' || command.startsWith('--code=') || command === 'code')
 
 const commands = await import('../src/commands.mjs');
 
-// `codex` and `gemini` pass everything after them straight to the agent.
+// `codex`, `gemini`, and `agy` pass everything after them straight to the agent.
 if (command === 'codex') { await commands.codex(rest); process.exit(); }
 if (command === 'gemini') { await commands.gemini(rest); process.exit(); }
+if (command === 'agy') { await commands.agy(rest); process.exit(); }
 
 if (command === 'auth') {
   const auth = await import('../src/auth.mjs');
@@ -209,7 +211,7 @@ if (command === 'auth') {
 
 // `raytrace connect <id>`: the sandbox's terminal, by the id the dashboard shows.
 if (command === 'connect') {
-  const agentFlags = [...Object.keys(AGENTS), 'claude-code', 'gemini-cli'].map((agent) => `--${agent}`);
+  const agentFlags = [...Object.keys(AGENTS), 'claude-code', 'gemini-cli', 'antigravity', 'antigravity-cli'].map((agent) => `--${agent}`);
   let parsed;
   try {
     parsed = parseArgs({
@@ -224,10 +226,13 @@ if (command === 'connect') {
         codex: { type: 'boolean' },
         gemini: { type: 'boolean' },
         'gemini-cli': { type: 'boolean' },
+        agy: { type: 'boolean' },
+        antigravity: { type: 'boolean' },
+        'antigravity-cli': { type: 'boolean' },
       },
     });
   } catch {
-    console.error('Usage: raytrace connect [sandbox-id or local name] [--local] [--claude | --codex | --gemini] [--agent <name>]');
+    console.error('Usage: raytrace connect [sandbox-id or local name] [--local] [--claude | --codex | --gemini | --agy] [--agent <name>]');
     process.exit(2);
   }
   const picked = Object.keys(parsed.values)
@@ -330,6 +335,9 @@ if (command === 'sandbox') {
       codex: { type: 'boolean' },
       gemini: { type: 'boolean' },
       'gemini-cli': { type: 'boolean' },
+      agy: { type: 'boolean' },
+      antigravity: { type: 'boolean' },
+      'antigravity-cli': { type: 'boolean' },
       launch: { type: 'boolean' },
       json: { type: 'boolean' },
     } });
@@ -586,7 +594,7 @@ const actions = {
 const run = actions[command];
 
 if (!run) {
-  const names = [...Object.keys(actions), 'auth', 'code', 'codex', 'connect', 'env-profile', 'export', 'gemini', 'help', 'hook', 'key', 'master', 'mcp', 'report', 'sandbox', 'share', 'upload'];
+  const names = [...Object.keys(actions), 'agy', 'auth', 'code', 'codex', 'connect', 'env-profile', 'export', 'gemini', 'help', 'hook', 'key', 'master', 'mcp', 'report', 'sandbox', 'share', 'upload'];
   console.error(unknownCommand(command, names)); process.exit(2);
 }
 try { await run(); }

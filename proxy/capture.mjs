@@ -9,9 +9,12 @@ const isCount = (value) => value === null || typeof value === 'number'
   || (typeof value === 'object' && Object.values(value).every(isCount));
 const isCredential = (key, value) => /authorization|api[-_]?key|secret|password/i.test(key)
   || (/token/i.test(key) && !isCount(value));
+const SECRET_VALUE = /\b(?:AIza[0-9A-Za-z_-]{35}|ya29\.[0-9A-Za-z._-]{20,})\b|\b[Bb]earer\s+[A-Za-z0-9._~+/-]{16,}=*/g;
+const redactString = (text) => text.replace(SECRET_VALUE, '[REDACTED]');
 
 /** The value with every credential-looking field replaced, at any depth. */
 export function redact(value) {
+  if (typeof value === 'string') return redactString(value);
   if (Array.isArray(value)) return value.map(redact);
   if (!value || typeof value !== 'object') return value;
   return Object.fromEntries(Object.entries(value).map(([key, item]) =>

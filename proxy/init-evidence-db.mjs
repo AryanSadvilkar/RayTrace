@@ -56,7 +56,7 @@ const fileLabels = [
 
 function schemaSql() {
   return modules.map(name => {
-    let sql = readFileSync(new URL(`./schema/${name}`, import.meta.url), 'utf8');
+    let sql = readFileSync(new URL(`./schema/${name}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
     // The agent-only script remains directly importable. The combined loader
     // owns the transaction and foreign-key PRAGMA for all modules.
     if (name === 'agent_intent.sql') {
@@ -68,7 +68,9 @@ function schemaSql() {
 }
 
 function structure(db) {
-  return db.prepare("SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name").all();
+  return db.prepare("SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name")
+    .all()
+    .map((row) => ({ ...row, sql: row.sql ? row.sql.replace(/\r\n/g, '\n') : row.sql }));
 }
 
 function catalogSeed() {
@@ -201,7 +203,7 @@ export function initializeEvidenceDatabase(outputPath) {
         same(structure(db), expected, 'schema structure');
       } else {
         if (!(version in MIGRATIONS) && version !== SCHEMA_VERSION) throw Error(`Incompatible schema version ${version}`);
-        for (let step = version; step < SCHEMA_VERSION; step += 1) if (MIGRATIONS[step]) db.exec(MIGRATIONS[step]);
+        for (let step = version; step < SCHEMA_VERSION; step += 1) if (MIGRATIONS[step]) db.exec(MIGRATIONS[step].replace(/\r\n/g, '\n'));
         same(structure(db), expected, 'schema structure');
       }
       seed(db, data, fresh || cliFirst, !fresh && version < CATALOG_SINCE);
